@@ -434,7 +434,7 @@ class CircleRingController: ObservableObject {
         }
         currentMouseLocation = mouseLocation
         updateCircleRingPosition()
-        window?.orderFront(nil)
+        window?.orderFrontRegardless()
         isVisible = true
         presentationID += 1
         startMouseMonitoring()
@@ -514,7 +514,7 @@ class CircleRingController: ObservableObject {
         window.level = .popUpMenu + 2  // 设置为更高层级，确保在悬浮窗之上
         window.hasShadow = false
         window.acceptsMouseMovedEvents = true
-        window.collectionBehavior = [.canJoinAllSpaces, .stationary]
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.isMovableByWindowBackground = false
         
         // 只有在不使用自定义动画时才使用系统动画行为
