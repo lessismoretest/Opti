@@ -11,7 +11,7 @@ struct CircleRingOptimizationTests {
         let slots = CircleRingWebsiteSlot.resolve(
             configuredIDs: [first.id.uuidString, "", "invalid-id", UUID().uuidString,
                             invalid.id.uuidString, last.id.uuidString],
-            sectorCount: 8, websites: [last, invalid, first]
+            sectorCount: 8, index: WebsiteIndex([last, invalid, first])
         )
         #expect(slots.map(\.index) == Array(0..<8))
         #expect(slots[0].website == first)
@@ -20,8 +20,8 @@ struct CircleRingOptimizationTests {
         for index in [1, 2, 3, 4, 6, 7] {
             #expect(slots[index].website == nil && slots[index].url == nil)
         }
-        #expect(CircleRingWebsiteSlot.resolve(configuredIDs: [], sectorCount: 4, websites: []).count == 4)
-        #expect(CircleRingWebsiteSlot.resolve(configuredIDs: [], sectorCount: 0, websites: []).isEmpty)
+        #expect(CircleRingWebsiteSlot.resolve(configuredIDs: [], sectorCount: 4, index: WebsiteIndex([])).count == 4)
+        #expect(CircleRingWebsiteSlot.resolve(configuredIDs: [], sectorCount: 0, index: WebsiteIndex([])).isEmpty)
     }
 
     @Test @MainActor func applicationInfoReusesLookupsAndRefreshesAfterExpiry() {

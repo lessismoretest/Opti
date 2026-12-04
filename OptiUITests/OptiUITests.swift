@@ -23,12 +23,17 @@ final class OptiUITests: XCTestCase {
     }
 
     @MainActor
-    func testExample() throws {
-        // UI tests must launch the application that they test.
+    func testSettingsNavigationAndRingControls() throws {
         let app = XCUIApplication()
+        app.launchArguments += ["-ApplePersistenceIgnoreState", "YES", "-EnableCircleRingMode", "YES"]
         app.launch()
 
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
+        let ring = app.buttons["圆环模式"].firstMatch
+        XCTAssertTrue(ring.waitForExistence(timeout: 5))
+        ring.click()
+        XCTAssertTrue(app.switches.firstMatch.waitForExistence(timeout: 5))
+        let firstSector = app.buttons["扇区 1"].firstMatch
+        XCTAssertTrue(firstSector.waitForExistence(timeout: 5))
     }
 
     @MainActor

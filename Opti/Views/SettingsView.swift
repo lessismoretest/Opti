@@ -39,9 +39,6 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .onChange(of: settings.lastAppSwitchTrigger) { _ in
-                        settings.saveSettings()
-                }
 
                 Picker("Option 键启用方式", selection: $settings.optionKeyActivationMode) {
                     ForEach(OptionKeyActivationMode.allCases, id: \.self) { mode in
@@ -49,9 +46,6 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .onChange(of: settings.optionKeyActivationMode) { _ in
-                    settings.saveSettings()
-                }
                 
                 HStack {
                     Text("辅助功能权限")

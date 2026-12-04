@@ -24,52 +24,38 @@ struct CircleRingAppSlot: Equatable {
         sectorCount: Int,
         applicationURL: (String) -> URL?
     ) -> [CircleRingAppSlot] {
-        guard sectorCount > 0 else {
-            return []
-        }
-
-        return (0..<sectorCount).map { index in
-            guard index < configuredBundleIdentifiers.count else {
-                return CircleRingAppSlot(index: index, bundleId: "", state: .unconfigured)
-            }
-
-            let bundleId = configuredBundleIdentifiers[index]
-            guard !bundleId.isEmpty else {
-                return CircleRingAppSlot(index: index, bundleId: "", state: .unconfigured)
-            }
-
-            if let url = applicationURL(bundleId) {
-                return CircleRingAppSlot(index: index, bundleId: bundleId, state: .available(url))
-            }
-
-            return CircleRingAppSlot(index: index, bundleId: bundleId, state: .unavailable)
+        (0..<max(0, sectorCount)).map { index in
+            let id = configuredBundleIdentifiers.indices.contains(index) ? configuredBundleIdentifiers[index] : ""
+            let state: State = id.isEmpty ? .unconfigured : applicationURL(id).map(State.available) ?? .unavailable
+            return Self(index: index, bundleId: id, state: state)
         }
     }
 }
 
-/**
- * 应用信息模型
- */
-struct AppInfo: Identifiable, Hashable {
-    let id: String
+struct AppInfo {
     let bundleId: String
     let name: String
     let icon: NSImage
     let url: URL?
-    
-    init(bundleId: String, name: String, icon: NSImage, url: URL?) {
-        self.id = bundleId
-        self.bundleId = bundleId
-        self.name = name
-        self.icon = icon
-        self.url = url
+
+    private static let unavailable = NSImage(systemSymbolName: "exclamationmark.app.fill", accessibilityDescription: "应用已失效") ?? NSImage()
+    private static let unconfigured = NSImage(systemSymbolName: "plus.app", accessibilityDescription: "未配置应用") ?? NSImage()
+    static let globe = NSImage(systemSymbolName: "globe", accessibilityDescription: "网站") ?? NSImage()
+
+    @MainActor
+    static func ringApps(bundleIDs: [String], count: Int) -> [AppInfo] {
+        let cache = ApplicationInfoCache.shared
+        cache.retain(bundleIDs: bundleIDs)
+        let slots = CircleRingAppSlot.resolve(configuredBundleIdentifiers: bundleIDs, sectorCount: count) {
+            cache.info(for: $0)?.url
+        }
+        return slots.map { slot in
+            if slot.bundleId.isEmpty {
+                return AppInfo(bundleId: "empty.\(slot.index)", name: "未配置", icon: unconfigured, url: nil)
+            }
+            if slot.url != nil, let app = cache.info(for: slot.bundleId) { return app }
+            return AppInfo(bundleId: slot.bundleId, name: "应用已失效", icon: unavailable, url: nil)
+        }
     }
-    
-    static func == (lhs: AppInfo, rhs: AppInfo) -> Bool {
-        lhs.bundleId == rhs.bundleId
-    }
-    
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(bundleId)
-    }
+
 }

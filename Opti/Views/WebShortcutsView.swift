@@ -4,7 +4,7 @@ import SwiftUI
  * 网站快捷键视图
  */
 struct WebShortcutsView: View {
-    private let keys = (1...9).map(String.init) + (65...90).map { String(UnicodeScalar($0)) }
+    private let keys = HotKeyManager.keys
 
     var body: some View {
         VStack(spacing: 16) {
@@ -25,24 +25,17 @@ struct WebShortcutsView: View {
 struct WebShortcutRow: View {
     let key: String
     @StateObject private var websiteManager = WebsiteManager.shared
-    @StateObject private var hotKeyManager = HotKeyManager.shared
+    private let hotKeyManager = HotKeyManager.shared
     @ObservedObject private var iconManager = WebIconManager.shared
     @State private var showingBindSheet = false
 
     private var website: Website? {
-        websiteManager.getWebsites().first { $0.shortcutKey == key }
-    }
-
-    private var keyText: String {
-        if let num = Int(key) {
-            return "Option + Command + \(num)"
-        }
-        return "Option + Command + \(key)"
+        websiteManager.index.byShortcut[key]
     }
 
     var body: some View {
         HStack {
-            Text(keyText)
+            Text("Option + Command + \(key)")
                 .frame(width: 180, alignment: .leading)
                 .font(.system(.body, design: .monospaced))
 
@@ -62,9 +55,7 @@ struct WebShortcutRow: View {
                 .frame(width: 240, alignment: .leading)
 
                 Button("移除") {
-                    var updatedWebsite = website
-                    updatedWebsite.shortcutKey = nil
-                    websiteManager.updateWebsite(updatedWebsite)
+                    websiteManager.bind(key, to: nil)
                     hotKeyManager.updateShortcuts()
                 }
             } else {
@@ -75,104 +66,62 @@ struct WebShortcutRow: View {
         }
         .padding(.vertical, 4)
         .sheet(isPresented: $showingBindSheet) {
-            WebsiteShortcutBindingView(key: key)
-        }
-        .onAppear {
-            if let website = website {
-                iconManager.loadIcon(for: website)
+            WebsiteBindingView(title: "绑定网站快捷键", detail: "按键：Option + Command + \(key)", action: "绑定") { url in
+                websiteManager.bind(key, to: url)
+                hotKeyManager.updateShortcuts()
             }
         }
-        .onChange(of: website) { _ in
-            if let website = website {
-                iconManager.loadIcon(for: website)
-            }
+        .task(id: website?.url) {
+            if let website { iconManager.loadIcon(for: website) }
         }
     }
 }
 
-/**
- * 网站快捷键绑定视图（只需输入网址）
- */
-struct WebsiteShortcutBindingView: View {
+struct WebsiteBindingView: View {
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var websiteManager = WebsiteManager.shared
-    @StateObject private var hotKeyManager = HotKeyManager.shared
+    let title: String
+    let detail: String
+    let action: String
+    var current: Website? = nil
+    var onClear: (() -> Void)? = nil
+    let onSave: (URL) -> Void
 
-    let key: String
     @State private var urlText = ""
-    @State private var showInvalidURLAlert = false
+    @State private var invalidURL = false
 
     var body: some View {
-        VStack(spacing: 16) {
-            Text("绑定网站快捷键")
-                .font(.headline)
-
-            Text("按键：Option + Command + \(key)")
-                .foregroundColor(.secondary)
-
+        VStack(alignment: .leading, spacing: 16) {
+            Text(title).font(.headline)
+            Text(detail).foregroundStyle(.secondary)
             TextField("输入网站网址（如 https://example.com）", text: $urlText)
                 .textFieldStyle(.roundedBorder)
+                .onSubmit(save)
 
             HStack {
-                Button("取消") {
-                    dismiss()
+                Button("取消") { dismiss() }.buttonStyle(.bordered)
+                if current != nil, let onClear {
+                    Button("清除") {
+                        onClear()
+                        dismiss()
+                    }.buttonStyle(.bordered).foregroundStyle(.red)
                 }
-                .buttonStyle(.bordered)
-
-                Button("绑定") {
-                    bindShortcut()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Spacer()
+                Button(action, action: save).buttonStyle(.borderedProminent)
+                    .disabled(urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .padding()
-        .frame(width: 420)
-        .alert("网址无效", isPresented: $showInvalidURLAlert) {
+        .padding().frame(width: 420)
+        .onAppear { urlText = current?.url ?? "" }
+        .alert("网址无效", isPresented: $invalidURL) {
             Button("确定", role: .cancel) {}
         } message: {
             Text("请输入有效的网址")
         }
     }
 
-    private func normalizeURL(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        if let url = URL(string: trimmed), url.host != nil {
-            return url.absoluteString
-        }
-
-        let withScheme = "https://\(trimmed)"
-        if let url = URL(string: withScheme), url.host != nil {
-            return url.absoluteString
-        }
-
-        return nil
-    }
-
-    private func bindShortcut() {
-        guard let normalized = normalizeURL(urlText) else {
-            showInvalidURLAlert = true
-            return
-        }
-
-        // 清除当前快捷键已绑定的网站，确保一个按键只绑定一个网站
-        for site in websiteManager.getWebsites().filter({ $0.shortcutKey == key }) {
-            var updated = site
-            updated.shortcutKey = nil
-            websiteManager.updateWebsite(updated)
-        }
-
-        if var existing = websiteManager.getWebsites().first(where: { $0.url == normalized }) {
-            existing.shortcutKey = key
-            websiteManager.updateWebsite(existing)
-        } else {
-            let newWebsite = Website(url: normalized, shortcutKey: key)
-            websiteManager.addWebsite(newWebsite)
-        }
-
-        hotKeyManager.updateShortcuts()
+    private func save() {
+        guard let url = Website.address(urlText) else { invalidURL = true; return }
+        onSave(url)
         dismiss()
     }
 }

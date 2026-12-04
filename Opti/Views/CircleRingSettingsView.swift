@@ -1,78 +1,18 @@
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 
-/**
- * 图片缓存类 - 用于缓存预定义图片和自定义图片
- */
-class ImageCache {
-    static let shared = ImageCache()
-    private var cache: [String: NSImage] = [:]
-    
-    // 获取图片，如果缓存中有则直接返回，否则返回nil
-    func getImage(path: String) -> NSImage? {
-        return cache[path]
-    }
-    
-    // 设置图片缓存
-    func setImage(path: String, image: NSImage) {
-        cache[path] = image
-    }
-    
-    // 清除所有缓存
-    func clearCache() {
-        cache.removeAll()
-    }
-    
-    // 预加载应用需要的图片
-    func preloadCircleRingImage(settings: AppSettings) {
-        if !settings.customCircleImagePath.isEmpty && settings.showCustomImageInCircle {
-            _ = loadImageFromPath(settings.customCircleImagePath)
-        }
-    }
-    
-    // 从路径加载图片，如果缓存中有则直接返回，否则加载并缓存
-    func loadImageFromPath(_ path: String) -> NSImage? {
-        // 检查缓存
-        if let cachedImage = cache[path] {
-            optiDebugLog("[ImageCache] 命中缓存: \(path)")
-            return cachedImage
-        }
-        
-        // 从磁盘加载图片
-        if let image = NSImage(contentsOfFile: path) {
-            optiDebugLog("[ImageCache] 从磁盘加载: \(path)")
-            // 缓存图片
-            cache[path] = image
-            return image
-        }
-        
-        optiDebugLog("[ImageCache] 无法加载图片: \(path)")
-        return nil
-    }
-}
-
-/**
- * 圆环模式设置视图
- */
 struct CircleRingSettingsView: View {
     private struct SectorSelection: Identifiable {
         let index: Int
         var id: Int { index }
     }
 
-    private struct WebsiteSectorSelection: Identifiable {
-        let index: Int
-        var id: Int { index }
-    }
-
     @StateObject private var settings = AppSettings.shared
     @StateObject private var websiteManager = WebsiteManager.shared
-    @State private var installedApps: [AppInfo] = []
-    @State private var selectedSectorIndex: Int? = nil
     @State private var appSelectorSector: SectorSelection? = nil
-    @State private var websiteSelectorSector: WebsiteSectorSelection? = nil
-    @State private var selectedWebsiteSectorIndex: Int? = nil
+    @State private var websiteSelectorSector: SectorSelection? = nil
     @State private var predefinedImages: [PredefinedImage] = []
-    @State private var isLoadingImages: Bool = false
     @ObservedObject private var webIconManager = WebIconManager.shared
     
     var body: some View {
@@ -80,9 +20,6 @@ struct CircleRingSettingsView: View {
             // 基础设置组
             Section {
                 Toggle("启用圆环模式", isOn: $settings.enableCircleRingMode)
-                    .onChange(of: settings.enableCircleRingMode) { newValue in
-                        settings.saveSettings()
-                    }
                 
                 Text("在系统中按住 Option 键会在鼠标周围显示圆环快捷应用面板")
                     .font(.caption)
@@ -134,15 +71,10 @@ struct CircleRingSettingsView: View {
                     // 圆环扇区可视化
                     CircleRingSectorVisualizer(
                         sectorCount: settings.circleRingSectorCount,
-                        apps: getConfiguredApps(),
-                        selectedIndex: $selectedSectorIndex,
+                        apps: AppInfo.ringApps(bundleIDs: settings.circleRingApps, count: settings.circleRingSectorCount),
                         selectionHint: "拖拽图标调整位置 • 点击扇区选择应用",
-                        onSelectSector: { index in
-                            configureAppForSector(index)
-                        },
-                        onSwapSectors: { index1, index2 in
-                            swapApps(index1, index2)
-                        },
+                        onSelectSector: { appSelectorSector = SectorSelection(index: $0) },
+                        onSwapSectors: { swap($0, $1, in: $settings.circleRingApps, count: settings.circleRingSectorCount) },
                         settings: settings
                     )
                     .frame(height: 250)
@@ -170,16 +102,10 @@ struct CircleRingSettingsView: View {
 
                     CircleRingSectorVisualizer(
                         sectorCount: settings.circleRingWebsiteSectorCount,
-                        apps: getConfiguredWebsites(),
-                        selectedIndex: $selectedWebsiteSectorIndex,
+                        apps: configuredWebsiteSlots.map { $0.displayInfo(icon: $0.website.flatMap(webIconManager.icon)) },
                         selectionHint: "拖拽图标调整位置 • 点击扇区配置网站",
-                        onSelectSector: { index in
-                            selectedWebsiteSectorIndex = index
-                            websiteSelectorSector = WebsiteSectorSelection(index: index)
-                        },
-                        onSwapSectors: { index1, index2 in
-                            swapWebsites(index1, index2)
-                        },
+                        onSelectSector: { websiteSelectorSector = SectorSelection(index: $0) },
+                        onSwapSectors: { swap($0, $1, in: $settings.circleRingWebsites, count: settings.circleRingWebsiteSectorCount) },
                         settings: settings
                     )
                     .onAppear { preloadWebsiteIcons() }
@@ -278,229 +204,18 @@ struct CircleRingSettingsView: View {
                     Divider()
                         .padding(.vertical, 6)
                         
-                    // 自定义图片设置
                     Group {
-                        Text("自定义图片")
-                            .font(.headline)
-                            .padding(.bottom, 4)
-
-                        // ---- 应用圆环 ----
-                        Text("应用圆环")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-
-                        Toggle("显示自定义图片", isOn: $settings.showCustomImageInCircle)
-                            .help("在应用圆环内圆中显示自定义图片")
-
-                        if settings.showCustomImageInCircle {
-                            HStack {
-                                Text("自定义图片")
-                                Spacer()
-                                if !settings.customCircleImagePath.isEmpty {
-                                    Text("已选择图片").foregroundColor(.secondary).font(.caption)
-                                    Spacer().frame(width: 8)
-                                }
-                                Button("选择图片") {
-                                    selectCustomImage()
-                                }
-                                if !settings.customCircleImagePath.isEmpty {
-                                    Button("清除") {
-                                        settings.customCircleImagePath = ""
-                                    }
-                                    .foregroundColor(.red)
-                                }
-                            }
-
-                            VStack(alignment: .leading) {
-                                Text("预定义图片")
-                                    .font(.subheadline)
-                                    .padding(.top, 8)
-
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 15) {
-                                        ForEach(predefinedImages, id: \.name) { imageInfo in
-                                            VStack {
-                                                if let image = imageInfo.image {
-                                                    Image(nsImage: image)
-                                                        .resizable()
-                                                        .aspectRatio(contentMode: .fit)
-                                                        .frame(width: 60, height: 60)
-                                                        .clipShape(Circle())
-                                                        .overlay(Circle().stroke(
-                                                            settings.customCircleImagePath == imageInfo.path ? Color.blue : Color.clear, lineWidth: 2))
-                                                        .onTapGesture {
-                                                            settings.customCircleImagePath = imageInfo.path
-                                                        }
-
-                                                    Text(imageInfo.name)
-                                                        .font(.caption)
-                                                        .lineLimit(1)
-                                                        .truncationMode(.middle)
-                                                        .frame(width: 70)
-                                                } else {
-                                                    RoundedRectangle(cornerRadius: 30)
-                                                        .fill(Color.gray.opacity(0.3))
-                                                        .frame(width: 60, height: 60)
-
-                                                    Text("加载失败")
-                                                        .font(.caption)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Text("所有素材来自网络，侵权请联系开发者删除。")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                    .padding(.top, 2)
-                            }
-
-                            CircleRingSliderRow(
-                                title: "图片大小",
-                                value: $settings.customCircleImageScale,
-                                range: 0.1...5.0,
-                                step: 0.05,
-                                valueFormatter: { String(format: "%.2f", $0) }
-                            )
-
-                            CircleRingSliderRow(
-                                title: "图片透明度",
-                                value: $settings.customCircleImageOpacity,
-                                range: 0.1...1.0,
-                                step: 0.1,
-                                valueFormatter: { String(format: "%.1f", $0) }
-                            )
-                        }
-
+                        Text("自定义图片").font(.headline).padding(.bottom, 4)
+                        customImageSettings("应用圆环", enabled: $settings.showCustomImageInCircle,
+                                            path: $settings.customCircleImagePath, scale: $settings.customCircleImageScale,
+                                            opacity: $settings.customCircleImageOpacity)
                         Divider().padding(.vertical, 4)
-
-                        // ---- 网站圆环 ----
-                        Text("网站圆环")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-
-                        Toggle("显示自定义图片", isOn: $settings.showCustomImageInWebsiteCircle)
-                            .help("在网站圆环内圆中显示自定义图片")
-
-                        if settings.showCustomImageInWebsiteCircle {
-                            HStack {
-                                Text("自定义图片")
-                                Spacer()
-                                if !settings.customWebsiteCircleImagePath.isEmpty {
-                                    Text("已选择图片").foregroundColor(.secondary).font(.caption)
-                                    Spacer().frame(width: 8)
-                                }
-                                Button("选择图片") {
-                                    selectCustomWebsiteImage()
-                                }
-                                if !settings.customWebsiteCircleImagePath.isEmpty {
-                                    Button("清除") {
-                                        settings.customWebsiteCircleImagePath = ""
-                                    }
-                                    .foregroundColor(.red)
-                                }
-                            }
-
-                            VStack(alignment: .leading) {
-                                Text("预定义图片")
-                                    .font(.subheadline)
-                                    .padding(.top, 8)
-
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 15) {
-                                        ForEach(predefinedImages, id: \.name) { imageInfo in
-                                            VStack {
-                                                if let image = imageInfo.image {
-                                                    Image(nsImage: image)
-                                                        .resizable()
-                                                        .aspectRatio(contentMode: .fit)
-                                                        .frame(width: 60, height: 60)
-                                                        .clipShape(Circle())
-                                                        .overlay(Circle().stroke(
-                                                            settings.customWebsiteCircleImagePath == imageInfo.path ? Color.blue : Color.clear, lineWidth: 2))
-                                                        .onTapGesture {
-                                                            settings.customWebsiteCircleImagePath = imageInfo.path
-                                                        }
-
-                                                    Text(imageInfo.name)
-                                                        .font(.caption)
-                                                        .lineLimit(1)
-                                                        .truncationMode(.middle)
-                                                        .frame(width: 70)
-                                                } else {
-                                                    RoundedRectangle(cornerRadius: 30)
-                                                        .fill(Color.gray.opacity(0.3))
-                                                        .frame(width: 60, height: 60)
-
-                                                    Text("加载失败")
-                                                        .font(.caption)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Text("所有素材来自网络，侵权请联系开发者删除。")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                    .padding(.top, 2)
-                            }
-
-                            CircleRingSliderRow(
-                                title: "图片大小",
-                                value: $settings.customWebsiteCircleImageScale,
-                                range: 0.1...5.0,
-                                step: 0.05,
-                                valueFormatter: { String(format: "%.2f", $0) }
-                            )
-
-                            CircleRingSliderRow(
-                                title: "图片透明度",
-                                value: $settings.customWebsiteCircleImageOpacity,
-                                range: 0.1...1.0,
-                                step: 0.1,
-                                valueFormatter: { String(format: "%.1f", $0) }
-                            )
-                        }
+                        customImageSettings("网站圆环", enabled: $settings.showCustomImageInWebsiteCircle,
+                                            path: $settings.customWebsiteCircleImagePath,
+                                            scale: $settings.customWebsiteCircleImageScale,
+                                            opacity: $settings.customWebsiteCircleImageOpacity)
                     }
-                } header: {
-                    Text("圆环外观")
-                }
-                
-                // 动画效果设置
-                Section {
-                    // 视觉反馈分组
-                    Group {
-                        Text("视觉反馈")
-                            .font(.headline)
-                            .padding(.bottom, 4)
-                        
-                        Toggle("启用扇区高亮", isOn: $settings.useSectorHighlight)
-                        
-                        if settings.useSectorHighlight {
-                            CircleRingSliderRow(
-                                title: "高亮不透明度",
-                                value: $settings.sectorHighlightOpacity,
-                                range: 0.05...1.0,
-                                step: 0.05,
-                                valueFormatter: { String(format: "%.2f", $0) }
-                            )
-                            
-                            Picker("高亮颜色", selection: $settings.sectorHighlightColor) {
-                                Text("自动").tag(SectorHighlightColorType.auto)
-                                Text("白色").tag(SectorHighlightColorType.white)
-                                Text("黑色").tag(SectorHighlightColorType.black)
-                                Text("红色").tag(SectorHighlightColorType.red)
-                                Text("蓝色").tag(SectorHighlightColorType.blue)
-                                Text("绿色").tag(SectorHighlightColorType.green)
-                                Text("黄色").tag(SectorHighlightColorType.yellow)
-                                Text("紫色").tag(SectorHighlightColorType.purple)
-                                Text("橙色").tag(SectorHighlightColorType.orange)
-                            }
-                        }
-                    }
-                    
+
                     Divider()
                         .padding(.vertical, 6)
                     
@@ -511,53 +226,18 @@ struct CircleRingSettingsView: View {
                             .padding(.bottom, 4)
                         
                         Toggle("启用扇区悬停音效", isOn: $settings.useSectorHoverSound)
-                            .onChange(of: settings.useSectorHoverSound) { _ in
-                                settings.saveSettings()
-                            }
                             .help("切换扇区时播放雷达扫描音效")
                         
                         if settings.useSectorHoverSound {
                             Picker("音效类型", selection: $settings.sectorHoverSoundType) {
-                                Group {
-                                    Text("基础音效").foregroundColor(.secondary).font(.headline)
-                                    Text(SectorHoverSoundType.ping.description).tag(SectorHoverSoundType.ping)
-                                    Text(SectorHoverSoundType.tink.description).tag(SectorHoverSoundType.tink)
-                                    Text(SectorHoverSoundType.submarine.description).tag(SectorHoverSoundType.submarine)
-                                    Text(SectorHoverSoundType.bottle.description).tag(SectorHoverSoundType.bottle)
-                                }
-                                
-                                Divider()
-                                
-                                Group {
-                                    Text("轻快音效").foregroundColor(.secondary).font(.headline)
-                                    Text(SectorHoverSoundType.click.description).tag(SectorHoverSoundType.click)
-                                    Text(SectorHoverSoundType.pop.description).tag(SectorHoverSoundType.pop)
-                                }
-                                
-                                Divider()
-                                
-                                Group {
-                                    Text("动物音效").foregroundColor(.secondary).font(.headline)
-                                    Text(SectorHoverSoundType.frog.description).tag(SectorHoverSoundType.frog)
-                                    Text(SectorHoverSoundType.purr.description).tag(SectorHoverSoundType.purr)
-                                }
-                                
-                                Divider()
-                                
-                                Group {
-                                    Text("其他音效").foregroundColor(.secondary).font(.headline)
-                                    Text(SectorHoverSoundType.basso.description).tag(SectorHoverSoundType.basso)
-                                    Text(SectorHoverSoundType.funk.description).tag(SectorHoverSoundType.funk)
-                                    Text(SectorHoverSoundType.glass.description).tag(SectorHoverSoundType.glass)
-                                    Text(SectorHoverSoundType.morse.description).tag(SectorHoverSoundType.morse)
-                                    Text(SectorHoverSoundType.sosumi.description).tag(SectorHoverSoundType.sosumi)
-                                }
+                                soundOptions("基础音效", [SectorHoverSoundType.ping, .tink, .submarine, .bottle], name: \.description)
+                                soundOptions("轻快音效", [SectorHoverSoundType.click, .pop], name: \.description)
+                                soundOptions("动物音效", [SectorHoverSoundType.frog, .purr], name: \.description)
+                                soundOptions("其他音效", [SectorHoverSoundType.basso, .funk, .glass, .morse, .sosumi], name: \.description)
                             }
                             .onChange(of: settings.sectorHoverSoundType) { newValue in
                                 // 播放示例音效
                                 SoundPlayer.shared.playRadarSound()
-                                // 保存设置
-                                settings.saveSettings()
                             }
                             .pickerStyle(.menu)
                             .help("选择扇区切换时播放的音效类型")
@@ -567,43 +247,18 @@ struct CircleRingSettingsView: View {
                             .padding(.vertical, 4)
                         
                         Toggle("启用圆环启动音效", isOn: $settings.useCircleRingStartupSound)
-                            .onChange(of: settings.useCircleRingStartupSound) { _ in
-                                settings.saveSettings()
-                            }
                             .help("显示圆环时播放启动音效")
                         
                         if settings.useCircleRingStartupSound {
                             Picker("启动音效", selection: $settings.circleRingStartupSoundType) {
-                                Group {
-                                    Text("基础音效").foregroundColor(.secondary).font(.headline)
-                                    Text(CircleRingStartupSoundType.hero.description).tag(CircleRingStartupSoundType.hero)
-                                    Text(CircleRingStartupSoundType.magic.description).tag(CircleRingStartupSoundType.magic)
-                                    Text(CircleRingStartupSoundType.sparkle.description).tag(CircleRingStartupSoundType.sparkle)
-                                }
-                                
-                                Divider()
-                                
-                                Group {
-                                    Text("自然音效").foregroundColor(.secondary).font(.headline)
-                                    Text(CircleRingStartupSoundType.chime.description).tag(CircleRingStartupSoundType.chime)
-                                    Text(CircleRingStartupSoundType.bell.description).tag(CircleRingStartupSoundType.bell)
-                                    Text(CircleRingStartupSoundType.crystal.description).tag(CircleRingStartupSoundType.crystal)
-                                }
-                                
-                                Divider()
-                                
-                                Group {
-                                    Text("奇幻音效").foregroundColor(.secondary).font(.headline)
-                                    Text(CircleRingStartupSoundType.cosmic.description).tag(CircleRingStartupSoundType.cosmic)
-                                    Text(CircleRingStartupSoundType.fairy.description).tag(CircleRingStartupSoundType.fairy)
-                                    Text(CircleRingStartupSoundType.mystic.description).tag(CircleRingStartupSoundType.mystic)
-                                }
+                                Text(CircleRingStartupSoundType.none.description).tag(CircleRingStartupSoundType.none)
+                                soundOptions("基础音效", [CircleRingStartupSoundType.hero, .magic, .sparkle], name: \.description)
+                                soundOptions("自然音效", [CircleRingStartupSoundType.chime, .bell, .crystal], name: \.description)
+                                soundOptions("奇幻音效", [CircleRingStartupSoundType.cosmic, .fairy, .mystic], name: \.description)
                             }
                             .onChange(of: settings.circleRingStartupSoundType) { newValue in
                                 // 播放示例音效
                                 SoundPlayer.shared.playStartupSound()
-                                // 保存设置
-                                settings.saveSettings()
                             }
                             .pickerStyle(.menu)
                             .help("选择圆环启动时播放的音效类型")
@@ -621,9 +276,6 @@ struct CircleRingSettingsView: View {
                         
                         // 添加震动反馈设置
                         Toggle("启用扇区悬停触控板震动", isOn: $settings.useSectorHoverHaptic)
-                            .onChange(of: settings.useSectorHoverHaptic) { _ in
-                                settings.saveSettings()
-                            }
                             .help("切换扇区时触发触控板震动反馈(需要Force Touch触控板)")
                         
                         if settings.useSectorHoverHaptic {
@@ -635,8 +287,6 @@ struct CircleRingSettingsView: View {
                             .onChange(of: settings.sectorHoverHapticStrength) { newValue in
                                 // 播放示例震动
                                 HapticFeedbackManager.shared.playHapticFeedback(strength: newValue)
-                                // 保存设置
-                                settings.saveSettings()
                             }
                             .pickerStyle(.menu)
                             .help("选择扇区切换时的触控板震动强度，需要Force Touch触控板支持")
@@ -723,9 +373,6 @@ struct CircleRingSettingsView: View {
                         .padding(.bottom, 4)
                         
                     Toggle("点击当前运行应用切换到上一个应用", isOn: $settings.clickCircleAppToToggle)
-                        .onChange(of: settings.clickCircleAppToToggle) { _ in
-                            settings.saveSettings()
-                        }
                         .help("启用后，点击圆环中已在运行的当前应用时会切换回上一个使用的应用")
                         
                     Text("类似于 Command+Tab 的功能，可快速在两个应用之间切换")
@@ -758,1144 +405,306 @@ struct CircleRingSettingsView: View {
             }
         }
         .sheet(item: $websiteSelectorSector) { selection in
-            CircleRingWebsiteBindingView(
-                sectorIndex: selection.index,
-                currentWebsite: currentWebsite(for: selection.index),
-                onClear: {
-                    clearWebsiteForSector(selection.index)
-                }
-            ) { website in
-                updateWebsiteForSector(selection.index, website: website)
+            WebsiteBindingView(title: "配置网站扇区", detail: "扇区 \(selection.index + 1)", action: "保存",
+                               current: currentWebsite(for: selection.index),
+                               onClear: { clearWebsiteForSector(selection.index) }) { url in
+                updateWebsiteForSector(selection.index, website: websiteManager.website(for: url))
             }
         }
-        .onAppear {
-            // 预加载当前设置中的自定义图片
-            ImageCache.shared.preloadCircleRingImage(settings: settings)
-            
-            // 加载预定义图片
-            if predefinedImages.isEmpty && !isLoadingImages {
-                isLoadingImages = true
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let images = loadPredefinedImages()
-                    DispatchQueue.main.async {
-                        predefinedImages = images
-                        isLoadingImages = false
-                    }
-                }
-            }
-        }
-        .onDisappear {
-            // 当前的设置页面消失时，清理不必要的图片缓存
-            // 但保留当前选中的图片在缓存中
-            if !settings.customCircleImagePath.isEmpty {
-                let currentImagePath = settings.customCircleImagePath
-                let cachedImage = ImageCache.shared.getImage(path: currentImagePath)
-                
-                // 清除所有缓存
-                ImageCache.shared.clearCache()
-                
-                // 只保留当前使用的图片
-                if let image = cachedImage {
-                    ImageCache.shared.setImage(path: currentImagePath, image: image)
-                }
-            } else {
-                // 如果没有选中的图片，则清除所有缓存
-                ImageCache.shared.clearCache()
-            }
+        .task(id: settings.enableCircleRingMode && (settings.showCustomImageInCircle || settings.showCustomImageInWebsiteCircle)) {
+            guard settings.enableCircleRingMode, settings.showCustomImageInCircle || settings.showCustomImageInWebsiteCircle,
+                  predefinedImages.isEmpty else { return }
+            let images = await Task.detached(priority: .utility) { PredefinedImage.load() }.value
+            if !Task.isCancelled { predefinedImages = images }
         }
         .padding(.vertical, 8)
     }
-    
-    // 为特定扇区配置应用
-    private func configureAppForSector(_ index: Int) {
-        optiDebugLog("[CircleRingSettingsView] 配置扇区 \(index) 的应用")
-        selectedSectorIndex = index
-        appSelectorSector = SectorSelection(index: index)
-    }
-    
-    // 获取已配置的应用列表 - 确保返回正确数量的应用
-    private func getConfiguredApps() -> [AppInfo] {
-        let configuredApps = settings.circleRingApps
-        let sectorCount = settings.circleRingSectorCount
-        
-        var apps: [AppInfo] = []
-        let unconfiguredIcon = NSImage(
-            systemSymbolName: "plus.app",
-            accessibilityDescription: "未配置应用"
-        ) ?? NSImage()
-        
-        // 确保应用映射到正确的扇区
-        for i in 0..<sectorCount {
-            if i < configuredApps.count && !configuredApps[i].isEmpty {
-                if let appInfo = getAppInfo(for: configuredApps[i]) {
-                    apps.append(appInfo)
-                    optiDebugLog("[CircleRingSettingsView] 扇区 \(i): \(appInfo.name)")
-                } else {
-                    // 应用失效时保留原 Bundle ID 和扇区位置，不静默删除或重排
-                    let unavailableIcon = NSImage(
-                        systemSymbolName: "exclamationmark.app.fill",
-                        accessibilityDescription: "应用已失效"
-                    ) ?? NSImage()
-                    apps.append(AppInfo(
-                        bundleId: configuredApps[i],
-                        name: "应用已失效",
-                        icon: unavailableIcon,
-                        url: nil
-                    ))
-                    optiDebugLog("[CircleRingSettingsView] 扇区 \(i): 应用已失效 (\(configuredApps[i]))")
-                }
-            } else {
-                // 如果该扇区没有配置，添加占位符
-                apps.append(AppInfo(bundleId: "empty.\(i)", name: "未配置", icon: unconfiguredIcon, url: nil))
-                optiDebugLog("[CircleRingSettingsView] 扇区 \(i): 未配置")
-            }
+
+    private func soundOptions<Value: Hashable>(_ title: String, _ values: [Value],
+                                                name: KeyPath<Value, String>) -> some View {
+        Section(title) {
+            ForEach(values, id: \.self) { Text($0[keyPath: name]).tag($0) }
         }
-        
-        return apps
-    }
-    
-    private func currentBundleId(for sectorIndex: Int) -> String? {
-        guard sectorIndex < settings.circleRingApps.count else {
-            return nil
-        }
-        let bundleId = settings.circleRingApps[sectorIndex]
-        return bundleId.isEmpty ? nil : bundleId
     }
 
-    private func updateAppForSector(_ sectorIndex: Int, bundleId: String) {
-        var updatedApps = settings.circleRingApps
-        while updatedApps.count <= sectorIndex {
-            updatedApps.append("")
-        }
-        updatedApps[sectorIndex] = bundleId
+    private func currentBundleId(for index: Int) -> String? {
+        let apps = settings.circleRingApps
+        guard apps.indices.contains(index), !apps[index].isEmpty else { return nil }
+        return apps[index]
+    }
 
-        while !updatedApps.isEmpty && updatedApps.last?.isEmpty == true {
-            updatedApps.removeLast()
-        }
-
-        settings.circleRingApps = updatedApps
-        settings.saveSettings()
-        selectedSectorIndex = nil
+    private func updateAppForSector(_ index: Int, bundleId: String) {
+        assign(bundleId, at: index, in: $settings.circleRingApps, count: settings.circleRingSectorCount)
         appSelectorSector = nil
     }
 
-    private func swapApps(_ index1: Int, _ index2: Int) {
-        guard index1 < settings.circleRingSectorCount,
-              index2 < settings.circleRingSectorCount,
-              index1 != index2 else {
-            return
-        }
-
-        var circleRingApps = settings.circleRingApps
-
-        while circleRingApps.count <= max(index1, index2) {
-            circleRingApps.append("")
-        }
-
-        let app1 = circleRingApps[index1]
-        let app2 = circleRingApps[index2]
-
-        if app1.isEmpty && !app2.isEmpty {
-            circleRingApps[index1] = app2
-            circleRingApps[index2] = ""
-        } else if !app1.isEmpty && app2.isEmpty {
-            circleRingApps[index2] = app1
-            circleRingApps[index1] = ""
-        } else {
-            circleRingApps[index1] = app2
-            circleRingApps[index2] = app1
-        }
-
-        while !circleRingApps.isEmpty && circleRingApps.last?.isEmpty == true {
-            circleRingApps.removeLast()
-        }
-
-        settings.circleRingApps = circleRingApps
-        settings.saveSettings()
-    }
-
-    private func currentWebsite(for sectorIndex: Int) -> Website? {
-        guard sectorIndex < settings.circleRingWebsites.count else {
-            return nil
-        }
-
-        guard let websiteId = UUID(uuidString: settings.circleRingWebsites[sectorIndex]) else {
-            return nil
-        }
-        return websiteManager.getWebsites().first { $0.id == websiteId }
+    private func currentWebsite(for index: Int) -> Website? {
+        let websites = settings.circleRingWebsites
+        guard websites.indices.contains(index), let id = UUID(uuidString: websites[index]) else { return nil }
+        return websiteManager.index.byID[id]
     }
 
     private var configuredWebsiteSlots: [CircleRingWebsiteSlot] {
         CircleRingWebsiteSlot.resolve(configuredIDs: settings.circleRingWebsites,
                                       sectorCount: settings.circleRingWebsiteSectorCount,
-                                      websites: websiteManager.websites)
+                                      index: websiteManager.index)
     }
 
     private func preloadWebsiteIcons() {
         webIconManager.preloadIcons(for: configuredWebsiteSlots.compactMap(\.website))
     }
 
-    private func getConfiguredWebsites() -> [AppInfo] {
-        let fallbackIcon = NSImage(systemSymbolName: "globe", accessibilityDescription: "Website") ?? NSImage()
-        return configuredWebsiteSlots.map { slot in
-            guard let website = slot.website else {
-                return AppInfo(bundleId: "empty.website.\(slot.index)", name: "未配置", icon: fallbackIcon, url: nil)
-            }
-            return AppInfo(bundleId: "website.\(website.id.uuidString)", name: website.displayName,
-                           icon: webIconManager.icon(for: website) ?? fallbackIcon, url: slot.url)
-        }
-    }
-
-    private func updateWebsiteForSector(_ sectorIndex: Int, website: Website) {
-        var updatedWebsites = settings.circleRingWebsites
-        while updatedWebsites.count <= sectorIndex {
-            updatedWebsites.append("")
-        }
-
-        updatedWebsites[sectorIndex] = website.id.uuidString
-
-        while !updatedWebsites.isEmpty,
-              updatedWebsites.last?.isEmpty == true {
-            updatedWebsites.removeLast()
-        }
-
-        settings.circleRingWebsites = updatedWebsites
-        settings.saveSettings()
+    private func updateWebsiteForSector(_ index: Int, website: Website) {
+        assign(website.id.uuidString, at: index, in: $settings.circleRingWebsites, count: settings.circleRingWebsiteSectorCount)
         websiteSelectorSector = nil
     }
 
-    private func clearWebsiteForSector(_ sectorIndex: Int) {
-        guard sectorIndex < settings.circleRingWebsites.count else {
-            return
-        }
+    private func clearWebsiteForSector(_ index: Int) {
+        assign("", at: index, in: $settings.circleRingWebsites, count: settings.circleRingWebsiteSectorCount)
+    }
 
-        var updatedWebsites = settings.circleRingWebsites
-        updatedWebsites[sectorIndex] = ""
+    private func assign(_ value: String, at index: Int, in binding: Binding<[String]>, count: Int) {
+        guard (0..<count).contains(index) else { return }
+        var items = binding.wrappedValue
+        while items.count <= index { items.append("") }
+        items[index] = value
+        saveSlots(items, to: binding)
+    }
 
-        while !updatedWebsites.isEmpty,
-              updatedWebsites.last?.isEmpty == true {
-            updatedWebsites.removeLast()
-        }
+    private func swap(_ first: Int, _ second: Int, in binding: Binding<[String]>, count: Int) {
+        guard (0..<count).contains(first), (0..<count).contains(second), first != second else { return }
+        var items = binding.wrappedValue
+        while items.count <= max(first, second) { items.append("") }
+        items.swapAt(first, second)
+        saveSlots(items, to: binding)
+    }
 
-        settings.circleRingWebsites = updatedWebsites
+    private func saveSlots(_ slots: [String], to binding: Binding<[String]>) {
+        var slots = slots
+        while slots.last == "" { slots.removeLast() }
+        binding.wrappedValue = slots
         settings.saveSettings()
     }
 
-    private func swapWebsites(_ index1: Int, _ index2: Int) {
-        guard index1 < settings.circleRingWebsiteSectorCount,
-              index2 < settings.circleRingWebsiteSectorCount,
-              index1 != index2 else {
-            return
-        }
+    @ViewBuilder
+    private func customImageSettings(_ title: String, enabled: Binding<Bool>, path: Binding<String>,
+                                     scale: Binding<CGFloat>, opacity: Binding<CGFloat>) -> some View {
+        Text(title).font(.subheadline).foregroundStyle(.secondary)
+        Toggle("显示自定义图片", isOn: enabled)
+            .help("在\(title)内圆中显示自定义图片")
 
-        var websites = settings.circleRingWebsites
-        while websites.count <= max(index1, index2) {
-            websites.append("")
-        }
+        if enabled.wrappedValue {
+            HStack {
+                Text("自定义图片")
+                Spacer()
+                if !path.wrappedValue.isEmpty {
+                    Text("已选择图片").font(.caption).foregroundStyle(.secondary)
+                }
+                Button("选择图片") { selectImage(for: title, path: path) }
+                if !path.wrappedValue.isEmpty {
+                    Button("清除") { path.wrappedValue = "" }.foregroundStyle(.red)
+                }
+            }
 
-        let website1 = websites[index1]
-        let website2 = websites[index2]
-
-        if website1.isEmpty && !website2.isEmpty {
-            websites[index1] = website2
-            websites[index2] = ""
-        } else if !website1.isEmpty && website2.isEmpty {
-            websites[index2] = website1
-            websites[index1] = ""
-        } else {
-            websites[index1] = website2
-            websites[index2] = website1
-        }
-
-        while !websites.isEmpty && websites.last?.isEmpty == true {
-            websites.removeLast()
-        }
-
-        settings.circleRingWebsites = websites
-        settings.saveSettings()
-    }
-
-    // 加载已安装的应用
-    private func loadInstalledApps() {
-        // 避免重复加载
-        if !installedApps.isEmpty {
-            return
-        }
-        
-        // 获取应用目录
-        let appFolders = [
-            "/Applications",
-            "/System/Applications",
-            "/System/Applications/Utilities",
-            NSHomeDirectory() + "/Applications"
-        ]
-        
-        var apps: [AppInfo] = []
-        
-        for folder in appFolders {
-            if let contents = try? FileManager.default.contentsOfDirectory(atPath: folder) {
-                for item in contents {
-                    if item.hasSuffix(".app") {
-                        let path = "\(folder)/\(item)"
-                        let url = URL(fileURLWithPath: path)
-                        
-                        // 尝试获取应用信息
-                        if let bundle = Bundle(url: url),
-                           let bundleId = bundle.bundleIdentifier,
-                           let name = bundle.infoDictionary?["CFBundleName"] as? String {
-                            let icon = NSWorkspace.shared.icon(forFile: path)
-                            apps.append(AppInfo(bundleId: bundleId, name: name, icon: icon, url: url))
+            VStack(alignment: .leading) {
+                Text("预定义图片").font(.subheadline).padding(.top, 8)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 15) {
+                        ForEach(predefinedImages) { image in
+                            Button {
+                                if let installed = image.installedPath() { path.wrappedValue = installed }
+                            } label: {
+                                VStack {
+                                    Image(nsImage: image.thumbnail)
+                                        .resizable().scaledToFit().frame(width: 60, height: 60)
+                                        .clipShape(Circle())
+                                        .overlay(Circle().stroke(image.matches(path.wrappedValue) ? .blue : .clear, lineWidth: 2))
+                                    Text(image.name).font(.caption).lineLimit(1).truncationMode(.middle).frame(width: 70)
+                                }
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
+                Text("所有素材来自网络，侵权请联系开发者删除。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
+
+            CircleRingSliderRow(title: "图片大小", value: scale, range: 0.1...5, step: 0.05,
+                                valueFormatter: { String(format: "%.2f", $0) })
+            CircleRingSliderRow(title: "图片透明度", value: opacity, range: 0.1...1, step: 0.1,
+                                valueFormatter: { String(format: "%.1f", $0) })
         }
-        
-        // 添加特殊系统应用（某些系统应用可能没有bundleIdentifier）
-        let specialSystemApps = [
-            ("com.apple.finder", "访达", "Finder"),
-            ("com.apple.systempreferences", "系统设置", "System Settings")
-        ]
-        
-        for (bundleId, localizedName, englishName) in specialSystemApps {
-            // 检查是否已经添加
-            if !apps.contains(where: { $0.bundleId == bundleId }) {
-                // 尝试获取应用URL
-                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) {
-                    let icon = NSWorkspace.shared.icon(forFile: url.path)
-                    apps.append(AppInfo(bundleId: bundleId, name: localizedName, icon: icon, url: url))
-                }
-            }
-        }
-        
-        // 按名称排序
-        installedApps = apps.sorted { $0.name < $1.name }
-    }
-    
-    // 根据Bundle ID获取应用信息
-    private func getAppInfo(for bundleId: String) -> AppInfo? {
-        if installedApps.isEmpty {
-            loadInstalledApps()
-        }
-        
-        return installedApps.first { $0.bundleId == bundleId } ?? getSystemAppInfo(for: bundleId)
-    }
-    
-    // 获取系统应用信息
-    private func getSystemAppInfo(for bundleId: String) -> AppInfo? {
-        ApplicationInfoCache.shared.info(for: bundleId)
     }
 
-    // 创建选择自定义图片的对话框
-    private func selectCustomImage() {
+    private func selectImage(for title: String, path: Binding<String>) {
         let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedFileTypes = ["jpg", "jpeg", "png", "gif", "webp", "tiff", "heic"]
-        panel.title = "选择应用圆环显示图片"
-
-        weak var weakSettings = settings
-
+        panel.allowedContentTypes = ["jpg", "jpeg", "png", "gif", "webp", "tiff", "heic"].compactMap { UTType(filenameExtension: $0) }
+        panel.title = "选择\(title)显示图片"
         panel.begin { response in
-            if response == .OK, let url = panel.urls.first {
-                let path = url.path
-                optiDebugLog("[CircleRingSettingsView] 用户选择了应用圆环图片: \(path)")
-
-                if let image = NSImage(contentsOfFile: path) {
-                    ImageCache.shared.setImage(path: path, image: image)
-                }
-
-                DispatchQueue.main.async {
-                    weakSettings?.customCircleImagePath = path
-                }
-            }
-        }
-    }
-
-    private func selectCustomWebsiteImage() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedFileTypes = ["jpg", "jpeg", "png", "gif", "webp", "tiff", "heic"]
-        panel.title = "选择网站圆环显示图片"
-
-        weak var weakSettings = settings
-
-        panel.begin { response in
-            if response == .OK, let url = panel.urls.first {
-                let path = url.path
-                optiDebugLog("[CircleRingSettingsView] 用户选择了网站圆环图片: \(path)")
-
-                if let image = NSImage(contentsOfFile: path) {
-                    ImageCache.shared.setImage(path: path, image: image)
-                }
-
-                DispatchQueue.main.async {
-                    weakSettings?.customWebsiteCircleImagePath = path
-                }
-            }
-        }
-    }
-    
-    // 加载预定义图片
-    private func loadPredefinedImages() -> [PredefinedImage] {
-        let fileManager = FileManager.default
-        var images: [PredefinedImage] = []
-        
-        // 获取图片目录路径
-        guard let imageDirPath = getCirclePicturesPath() else {
-            optiDebugLog("[CircleRingSettingsView] 无法找到预定义图片目录")
-            return []
-        }
-        
-        do {
-            let fileURLs = try fileManager.contentsOfDirectory(atPath: imageDirPath)
-            
-            for fileName in fileURLs.filter({ $0.hasSuffix(".png") || $0.hasSuffix(".jpg") || $0.hasSuffix(".gif") }) {
-                let fullPath = imageDirPath + "/" + fileName
-                
-                // 处理文件名 - 保留原名但清理长ID
-                let nameComponents = fileName.components(separatedBy: ".")
-                var name = nameComponents.first ?? fileName
-                
-                // 如果是哈希值文件名，提供更友好的名称
-                if name.count > 20 && name.replacingOccurrences(of: "[a-f0-9]", with: "", options: .regularExpression).isEmpty {
-                    // 根据文件类型提供友好名称
-                    if fileName.hasSuffix(".gif") {
-                        name = "动态GIF_\(images.count + 1)"
-                    } else if fileName.hasSuffix(".png") {
-                        name = "图片_\(images.count + 1)"
-                    } else {
-                        name = "图片_\(images.count + 1)"
-                    }
-                }
-                
-                // 使用缓存加载图片
-                if let image = ImageCache.shared.loadImageFromPath(fullPath) {
-                    images.append(PredefinedImage(name: name, path: fullPath, image: image))
-                    optiDebugLog("[CircleRingSettingsView] 成功加载预定义图片: \(name)")
-                } else {
-                    optiDebugLog("[CircleRingSettingsView] 无法加载图片: \(fullPath)")
-                }
-            }
-            
-            optiDebugLog("[CircleRingSettingsView] 总共加载了 \(images.count) 个预定义图片")
-        } catch {
-            optiDebugLog("[CircleRingSettingsView] 读取预定义图片文件夹失败: \(error)")
-        }
-        
-        return images
-    }
-    
-    // 获取预定义图片路径
-    private func getCirclePicturesPath() -> String? {
-        let fileManager = FileManager.default
-        
-        // 尝试多种可能的路径
-        let possiblePaths = [
-            // 优先尝试开发环境中的直接路径
-            "/Users/lessismore/Desktop/Inbox/Code/Opti/Opti/Views/circlepictures",
-            
-            // 然后尝试应用支持目录
-            try? fileManager.url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            ).appendingPathComponent("Opti/circlepictures").path,
-            
-            // 最后尝试Bundle路径
-            Bundle.main.resourcePath?.appending("/Views/circlepictures"),
-            Bundle.main.resourcePath?.appending("/circlepictures"),
-            Bundle.main.resourcePath
-        ].compactMap { $0 }
-        
-        // 检查哪个路径存在并包含图片
-        for path in possiblePaths {
-            if fileManager.fileExists(atPath: path) {
-                do {
-                    let contents = try fileManager.contentsOfDirectory(atPath: path)
-                    let imageFiles = contents.filter { $0.hasSuffix(".png") || $0.hasSuffix(".jpg") || $0.hasSuffix(".gif") }
-                    
-                    if !imageFiles.isEmpty {
-                        optiDebugLog("[CircleRingSettingsView] 找到预定义图片路径: \(path) 包含 \(imageFiles.count) 个图片")
-                        
-                        // 发现了有效源路径，尝试复制到应用支持目录以便今后使用
-                        if let appSupportURL = try? fileManager.url(
-                            for: .applicationSupportDirectory,
-                            in: .userDomainMask,
-                            appropriateFor: nil,
-                            create: true
-                        ).appendingPathComponent("Opti/circlepictures") {
-                            
-                            let appSupportPath = appSupportURL.path
-                            
-                            // 确保目录存在
-                            if !fileManager.fileExists(atPath: appSupportPath) {
-                                try? fileManager.createDirectory(atPath: appSupportPath, withIntermediateDirectories: true)
-                            }
-                            
-                            // 只有当源路径不是应用支持目录时才复制
-                            if path != appSupportPath {
-                                copyPredefinedImagesToCacheDirectory(sourcePath: path, targetPath: appSupportPath)
-                            }
-                        }
-                        
-                        return path
-                    }
-                } catch {
-                    optiDebugLog("[CircleRingSettingsView] 检查路径内容失败: \(error)")
-                }
-            }
-        }
-        
-        return nil
-    }
-    
-    // 复制预定义图片到缓存目录
-    private func copyPredefinedImagesToCacheDirectory(sourcePath: String? = nil, targetPath: String) {
-        let fileManager = FileManager.default
-        
-        // 如果未提供源路径，尝试所有可能的路径
-        let possibleSourcePaths: [String]
-        if let sourcePath = sourcePath {
-            possibleSourcePaths = [sourcePath]
-        } else {
-            possibleSourcePaths = [
-                "/Users/lessismore/Desktop/Inbox/Code/Opti/Opti/Views/circlepictures",  // 直接开发路径
-                Bundle.main.resourcePath?.appending("/Views/circlepictures"),  // Bundle内路径
-                Bundle.main.resourcePath?.appending("/circlepictures"),        // Bundle目录
-                Bundle.main.resourcePath                                       // Bundle根目录
-            ].compactMap { $0 }
-        }
-        
-        // 尝试每个可能的源路径
-        for sourcePath in possibleSourcePaths {
-            if fileManager.fileExists(atPath: sourcePath) {
-                do {
-                    let contents = try fileManager.contentsOfDirectory(atPath: sourcePath)
-                    let imageFiles = contents.filter { $0.hasSuffix(".png") || $0.hasSuffix(".jpg") || $0.hasSuffix(".gif") }
-                    
-                    if !imageFiles.isEmpty {
-                        optiDebugLog("[CircleRingSettingsView] 正在从 \(sourcePath) 复制 \(imageFiles.count) 个图片到 \(targetPath)")
-                        
-                        // 复制每个图片文件
-                        for fileName in imageFiles {
-                            let sourceFile = sourcePath + "/" + fileName
-                            let targetFile = targetPath + "/" + fileName
-                            
-                            if !fileManager.fileExists(atPath: targetFile) {
-                                try fileManager.copyItem(atPath: sourceFile, toPath: targetFile)
-                                optiDebugLog("[CircleRingSettingsView] 已复制: \(fileName)")
-                            }
-                        }
-                        
-                        // 找到并复制了图片，不需要继续尝试其他源路径
-                        break
-                    }
-                } catch {
-                    optiDebugLog("[CircleRingSettingsView] 复制文件失败: \(error)")
-                }
-            }
+            if response == .OK, let url = panel.url { path.wrappedValue = url.path }
         }
     }
 }
 
-/**
- * 圆环扇区可视化组件
- * 用于在设置页面直观显示圆环扇区布局
- */
-struct CircleRingSectorVisualizer: View {
+private struct CircleRingSectorVisualizer: View {
     let sectorCount: Int
     let apps: [AppInfo]
-    @Binding var selectedIndex: Int?
     let selectionHint: String
     let onSelectSector: (Int) -> Void
     let onSwapSectors: (Int, Int) -> Void
-    @State private var hoveredIndex: Int? = nil
-    @Environment(\.colorScheme) var colorScheme
     @ObservedObject var settings: AppSettings
-    
-    // 添加拖放相关状态
-    @State private var draggedIndex: Int? = nil
-    @State private var isDragging: Bool = false
-    @State private var dragStartPosition: CGPoint = .zero
-    @State private var currentDragPosition: CGPoint = .zero
-    @State private var showDragHint: Bool = false
-    
-    var body: some View {
-        VStack {
-            GeometryReader { geometry in
-                ZStack {
-                    let metrics = ringMetrics(in: geometry)
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var hovered: Int?
+    @State private var drag: DragState?
+    @State private var showHint = false
+    @GestureState private var gestureActive = false
 
-                    // 背景圆
-                    Circle()
-                        .fill(colorScheme == .dark ? Color.black.opacity(0.1) : Color.gray.opacity(0.1))
-                        .frame(width: metrics.outerDiameter, height: metrics.outerDiameter)
-                    
-                    // 绘制扇区 - 每个扇区拥有独立的点击事件
-                    ForEach(0..<sectorCount, id: \.self) { index in
-                        Button(action: {
-                            optiDebugLog("[CircleRingSectorVisualizer] 点击扇区 \(index)")
-                            onSelectSector(index)
-                        }) {
-                            sectorView(for: index, in: geometry)
-                                .contentShape(SectorShapePreview(
-                                    center: CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2),
-                                    radius: metrics.outerRadius,
-                                    innerRadius: metrics.innerRadius,
-                                    startAngle: startAngle(for: index),
-                                    endAngle: endAngle(for: index),
-                                    sectorIndex: index
-                                ))
+    private struct DragState {
+        let index: Int
+        let point: CGPoint
+        let target: Int?
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
+            let radius = min(center.x, center.y) * 0.9
+            let scale = radius * 2 / settings.circleRingDiameter
+            let inner = settings.circleRingInnerDiameter * scale / 2
+            let iconSize = settings.circleRingIconSize * scale
+            let angle = 2 * CGFloat.pi / CGFloat(sectorCount)
+            let points = (0..<sectorCount).map {
+                Self.point(from: center, angle: angle * (CGFloat($0) + 0.5) - .pi / 2, radius: (inner + radius) / 2)
+            }
+            let highlight = colorScheme == .dark ? Color.white.opacity(0.2) : Color.black.opacity(0.1)
+
+            ZStack(alignment: .bottomTrailing) {
+                ZStack {
+                    Circle().fill(highlight.opacity(0.6)).frame(width: radius * 2, height: radius * 2)
+                    ForEach(points.indices, id: \.self) { index in
+                        let start = angle * CGFloat(index) - .pi / 2
+                        let shape = SectorShape(center: center, radius: radius, innerRadius: inner,
+                                                startAngle: start, endAngle: start + angle, cornerRadius: 0)
+                        Button { onSelectSector(index) } label: {
+                            shape.fill(hovered == index ? highlight : .clear).contentShape(shape)
                         }
-                        .buttonStyle(PlainButtonStyle()) // 使用PlainButtonStyle避免默认按钮样式
-                        .allowsHitTesting(!isDragging) // 拖拽时禁用扇区点击
-                    }
-                    
-                    // 绘制应用图标
-                    ForEach(0..<min(sectorCount, apps.count), id: \.self) { index in
-                        appIconView(for: index, in: geometry)
-                    }
-                    
-                    // 扇区索引标记
-                    ForEach(0..<sectorCount, id: \.self) { index in
-                        sectorIndexLabel(for: index, in: geometry)
-                    }
-                    
-                    // 绘制正在拖拽的图标
-                    if isDragging, let draggedIndex = draggedIndex, draggedIndex < apps.count {
-                        draggedIconView(for: draggedIndex, in: geometry)
-                            .position(currentDragPosition)
-                            .transition(.scale)
-                    }
-                    
-                    // 目标指示器 - 显示拖拽目标位置
-                    if isDragging, let hoveredIndex = hoveredIndex, hoveredIndex != draggedIndex {
-                        targetIndicatorView(for: hoveredIndex, in: geometry)
-                            .transition(.opacity)
-                    }
-                    
-                    // 操作提示信息浮层
-                    if showDragHint {
-                        VStack {
-                            Spacer()
-                            HStack {
-                                Spacer()
-                                Text(selectionHint)
-                                    .font(.caption)
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6)
-                                            .fill(Color.black.opacity(0.6))
-                                    )
-                                    .shadow(color: .black.opacity(0.2), radius: 2, x: 0, y: 1)
-                                    .padding(.bottom, 10)
-                                    .padding(.trailing, 10)
-                            }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("扇区 \(index + 1)")
+                        .allowsHitTesting(drag == nil)
+                        .onHover { inside in
+                            if inside { hovered = index }
+                            else if hovered == index { hovered = nil }
                         }
-                        .transition(.opacity)
+
+                        Text("\(index + 1)")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .position(Self.point(from: center, angle: start + angle / 2,
+                                                 radius: max(0, radius - max(8, 12 * scale))))
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+
+                        if apps.indices.contains(index) {
+                            icon(at: index, size: iconSize, scale: scale)
+                                .background(Circle().fill(hovered == index ? highlight : .clear).padding(-4 * scale))
+                                .help(apps[index].name)
+                                .contentShape(Rectangle())
+                                .onTapGesture { onSelectSector(index) }
+                                .gesture(dragGesture(from: index, points: points, iconSize: iconSize))
+                                .position(points[index])
+                                .opacity(drag?.index == index ? 0.3 : 1)
+                        }
+                    }
+                    if let drag, apps.indices.contains(drag.index) {
+                        if let target = drag.target, points.indices.contains(target) {
+                            Circle().stroke(.blue, lineWidth: 2)
+                                .frame(width: iconSize + 16 * scale, height: iconSize + 16 * scale)
+                                .position(points[target])
+                                .allowsHitTesting(false)
+                        }
+                        icon(at: drag.index, size: iconSize + 6 * scale, scale: scale)
+                            .scaleEffect(1.15)
+                            .shadow(color: .blue.opacity(0.3), radius: 6)
+                            .position(drag.point)
+                            .allowsHitTesting(false)
                     }
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height)
-                .gesture(
-                    DragGesture(minimumDistance: 5)
-                        .onChanged { gesture in
-                            handleDrag(gesture: gesture, in: geometry)
-                        }
-                        .onEnded { gesture in
-                            handleDragEnd(gesture: gesture, in: geometry)
-                        }
-                )
-                .onAppear {
-                    // 在视图显示后稍作延迟显示提示
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                        withAnimation(.easeInOut(duration: 0.5)) {
-                            showDragHint = true
-                        }
-                        
-                        // 5秒后自动隐藏提示
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) {
-                            withAnimation(.easeInOut(duration: 0.5)) {
-                                showDragHint = false
-                            }
-                        }
-                    }
-                }
-                .onDisappear {
-                    // 确保在视图消失时清除选中状态
-                    selectedIndex = nil
-                    showDragHint = false
+
+                if showHint {
+                    Text(selectionHint).font(.caption).foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+                        .padding(10).allowsHitTesting(false)
+                        .transition(.opacity)
                 }
             }
-        }
-    }
-    
-    // 创建扇区视图
-    private func sectorView(for index: Int, in geometry: GeometryProxy) -> some View {
-        let isHovered = hoveredIndex == index
-        let metrics = ringMetrics(in: geometry)
-        let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
-        
-        return SectorShapePreview(
-            center: center,
-            radius: metrics.outerRadius,
-            innerRadius: metrics.innerRadius,
-            startAngle: startAngle(for: index),
-            endAngle: endAngle(for: index),
-            sectorIndex: index
-        )
-        .fill(isHovered ? 
-             (colorScheme == .dark ? Color.white.opacity(0.2) : Color.black.opacity(0.1)) :
-             Color.clear)
-        .onHover { hovering in
-            if hovering {
-                hoveredIndex = index
-                optiDebugLog("[CircleRingSectorVisualizer] 悬停扇区 \(index)")
-            } else if hoveredIndex == index {
-                hoveredIndex = nil
+            .task {
+                do {
+                    try await Task.sleep(for: .seconds(1))
+                    withAnimation { showHint = true }
+                    try await Task.sleep(for: .seconds(5))
+                    withAnimation { showHint = false }
+                } catch { showHint = false }
             }
+            .onChange(of: gestureActive) { active in if !active { drag = nil } }
         }
     }
-    
-    // 扇区索引标签
-    private func sectorIndexLabel(for index: Int, in geometry: GeometryProxy) -> some View {
-        let angleSlice = 2 * .pi / CGFloat(sectorCount)
-        let centerX = geometry.size.width / 2
-        let centerY = geometry.size.height / 2
-        let metrics = ringMetrics(in: geometry)
-        let labelRadius = metrics.outerRadius - max(8, 12 * metrics.scale)
-        
-        // 计算扇区中心角度
-        let angle = angleSlice * (CGFloat(index) + 0.5) - (.pi / 2)
-        
-        // 计算位置
-        let x = centerX + labelRadius * cos(angle)
-        let y = centerY + labelRadius * sin(angle)
-        
-        return Text("\(index + 1)")
-            .font(.system(size: 10, weight: .bold))
-            .foregroundColor(colorScheme == .dark ? .white.opacity(0.7) : .black.opacity(0.5))
-            .position(x: x, y: y)
-    }
-    
-    // 创建应用图标视图
-    private func appIconView(for index: Int, in geometry: GeometryProxy) -> some View {
-        if index >= apps.count {
-            return AnyView(EmptyView())
-        }
-        
+
+    private func icon(at index: Int, size: CGFloat, scale: CGFloat) -> some View {
         let app = apps[index]
-        let position = positionForIndex(index, in: geometry)
-        let isHovered = hoveredIndex == index
-        let isDraggingThisIcon = draggedIndex == index && isDragging
-        let metrics = ringMetrics(in: geometry)
-        let iconSize = settings.circleRingIconSize * metrics.scale
-        let displayIconSize = app.bundleId.hasPrefix("website.") ? iconSize * 0.86 : iconSize
-        
-        return AnyView(
-            ZStack {
-                Circle()
-                    .fill(isHovered ? 
-                         (colorScheme == .dark ? Color.white.opacity(0.3) : Color.black.opacity(0.1)) : 
-                         Color.clear)
-                    .frame(width: iconSize + 8 * metrics.scale, height: iconSize + 8 * metrics.scale)
-                
-                Image(nsImage: app.icon)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: displayIconSize, height: displayIconSize)
-                    .cornerRadius(settings.circleRingIconCornerRadius * metrics.scale)
-                    .shadow(color: .black.opacity(0.2), radius: 2, x: 0, y: 1)
-            }
-            .help(app.name)
-            .position(position)
-            .opacity(isDraggingThisIcon ? 0.3 : 1) // 拖拽时原位置图标透明度降低
-            .scaleEffect(isDraggingThisIcon ? 0.8 : 1)
-            .animation(.easeInOut(duration: 0.2), value: isDraggingThisIcon)
-            .gesture(
-                DragGesture(minimumDistance: 1)
-                    .onChanged { gesture in
-                        if !isDragging {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) {
-                                draggedIndex = index
-                                isDragging = true
-                                dragStartPosition = position
-                                currentDragPosition = CGPoint(
-                                    x: position.x + gesture.translation.width,
-                                    y: position.y + gesture.translation.height
-                                )
-                            }
-                            // 触觉反馈 - 如果支持的话
-                            if HapticFeedbackManager.shared.isHapticFeedbackSupported {
-                                HapticFeedbackManager.shared.playHapticFeedback(strength: .light)
-                            }
-                            optiDebugLog("[CircleRingSectorVisualizer] 开始拖拽图标 \(index)")
-                        }
-                    }
-            )
-        )
+        let size = app.bundleId.hasPrefix("website.") ? size * 0.86 : size
+        return Image(nsImage: app.icon)
+            .resizable().scaledToFit().frame(width: size, height: size)
+            .cornerRadius(settings.circleRingIconCornerRadius * scale)
+            .shadow(color: .black.opacity(0.2), radius: 2, x: 0, y: 1)
     }
-    
-    // 创建拖拽中的图标视图
-    private func draggedIconView(for index: Int, in geometry: GeometryProxy) -> some View {
-        if index >= apps.count {
-            return AnyView(EmptyView())
+
+    private func dragGesture(from index: Int, points: [CGPoint], iconSize: CGFloat) -> some Gesture {
+        func movedPoint(_ translation: CGSize) -> CGPoint {
+            CGPoint(x: points[index].x + translation.width, y: points[index].y + translation.height)
         }
-        
-        let app = apps[index]
-        let metrics = ringMetrics(in: geometry)
-        let iconSize = settings.circleRingIconSize * metrics.scale
-        let displayIconSize = app.bundleId.hasPrefix("website.") ? iconSize * 0.86 + 6 * metrics.scale : iconSize + 6 * metrics.scale
-        
-        return AnyView(
-            ZStack {
-                // 背景圆形
-                Circle()
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.2) : Color.black.opacity(0.1))
-                    .frame(width: iconSize + 16 * metrics.scale, height: iconSize + 16 * metrics.scale)
-                
-                // 图标
-                Image(nsImage: app.icon)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: displayIconSize, height: displayIconSize)
-                    .cornerRadius(settings.circleRingIconCornerRadius * metrics.scale)
-                    .shadow(color: .black.opacity(0.3), radius: 4, x: 0, y: 2)
-            }
-            .scaleEffect(1.15)
-            .shadow(color: .blue.opacity(0.3), radius: 6, x: 0, y: 3)
-            .animation(.spring(response: 0.3, dampingFraction: 0.6), value: currentDragPosition)
-        )
-    }
-    
-    // 处理拖拽过程
-    private func handleDrag(gesture: DragGesture.Value, in geometry: GeometryProxy) {
-        guard let draggedIndex = draggedIndex, isDragging else { return }
-        
-        // 更新拖拽位置
-        withAnimation(.interactiveSpring()) {
-            currentDragPosition = CGPoint(
-                x: dragStartPosition.x + gesture.translation.width,
-                y: dragStartPosition.y + gesture.translation.height
-            )
-        }
-        
-        // 查找最近的扇区
-        var closestIndex = draggedIndex
-        var minDistance = CGFloat.greatestFiniteMagnitude
-        let metrics = ringMetrics(in: geometry)
-        let iconSize = settings.circleRingIconSize * metrics.scale
-        
-        for i in 0..<sectorCount {
-            if i == draggedIndex { continue }
-            
-            let targetPosition = positionForIndex(i, in: geometry)
-            let distance = sqrt(
-                pow(currentDragPosition.x - targetPosition.x, 2) +
-                pow(currentDragPosition.y - targetPosition.y, 2)
-            )
-            
-            if distance < minDistance {
-                minDistance = distance
-                closestIndex = i
-            }
-        }
-        
-        // 如果拖拽到了较近的扇区，高亮该扇区
-        if minDistance < iconSize * 1.5 && closestIndex != draggedIndex {
-            if hoveredIndex != closestIndex {
-                // 切换扇区时添加触觉反馈
-                if HapticFeedbackManager.shared.isHapticFeedbackSupported {
+        return DragGesture(minimumDistance: 5, coordinateSpace: .global)
+            .updating($gestureActive) { _, active, _ in active = true }
+            .onChanged { gesture in
+                let point = movedPoint(gesture.translation)
+                let target = nearest(to: point, in: points, excluding: index, limit: iconSize * 1.5)
+                if drag == nil || (target != nil && drag?.target != target) {
                     HapticFeedbackManager.shared.playHapticFeedback(strength: .light)
                 }
-                
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    hoveredIndex = closestIndex
+                drag = DragState(index: index, point: point, target: target)
+            }
+            .onEnded { gesture in
+                defer { drag = nil }
+                let point = movedPoint(gesture.translation)
+                if let target = nearest(to: point, in: points, excluding: index, limit: iconSize * 2) {
+                    onSwapSectors(index, target)
+                    HapticFeedbackManager.shared.playHapticFeedback(strength: .medium)
                 }
             }
-        } else if hoveredIndex != nil && hoveredIndex != draggedIndex {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                hoveredIndex = nil
-            }
-        }
-    }
-    
-    // 处理拖拽结束
-    private func handleDragEnd(gesture: DragGesture.Value, in geometry: GeometryProxy) {
-        guard let draggedIndex = draggedIndex, isDragging else { return }
-        
-        // 查找最近的扇区
-        var closestIndex = draggedIndex
-        var minDistance = CGFloat.greatestFiniteMagnitude
-        let metrics = ringMetrics(in: geometry)
-        let iconSize = settings.circleRingIconSize * metrics.scale
-        
-        for i in 0..<sectorCount {
-            if i == draggedIndex { continue }
-            
-            let targetPosition = positionForIndex(i, in: geometry)
-            let distance = sqrt(
-                pow(currentDragPosition.x - targetPosition.x, 2) +
-                pow(currentDragPosition.y - targetPosition.y, 2)
-            )
-            
-            if distance < minDistance {
-                minDistance = distance
-                closestIndex = i
-            }
-        }
-        
-        // 如果拖拽到了不同的扇区，交换应用位置
-        if closestIndex != draggedIndex && minDistance < iconSize * 2 {
-            onSwapSectors(draggedIndex, closestIndex)
-            
-            // 强触觉反馈表示交换成功
-            if HapticFeedbackManager.shared.isHapticFeedbackSupported {
-                HapticFeedbackManager.shared.playHapticFeedback(strength: .medium)
-            }
-            
-            optiDebugLog("[CircleRingSectorVisualizer] 交换图标位置: \(draggedIndex) -> \(closestIndex)")
-        }
-        
-        // 使用动画重置拖拽状态
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-            self.draggedIndex = nil
-            self.isDragging = false
-            self.hoveredIndex = nil
-        }
-    }
-    // 计算扇区起始角度
-    private func startAngle(for index: Int) -> CGFloat {
-        let angleSlice = 2 * .pi / CGFloat(sectorCount)
-        // 从正上方开始，顺时针旋转
-        return angleSlice * CGFloat(index) - (.pi / 2)
-    }
-    
-    // 计算扇区结束角度
-    private func endAngle(for index: Int) -> CGFloat {
-        let angleSlice = 2 * .pi / CGFloat(sectorCount)
-        // 从正上方开始，顺时针旋转
-        return angleSlice * CGFloat(index + 1) - (.pi / 2)
-    }
-    
-    // 计算图标位置
-    private func positionForIndex(_ index: Int, in geometry: GeometryProxy) -> CGPoint {
-        let angleSlice = 2 * .pi / CGFloat(sectorCount)
-        let centerX = geometry.size.width / 2
-        let centerY = geometry.size.height / 2
-        let metrics = ringMetrics(in: geometry)
-        let iconRadius = (metrics.innerRadius + metrics.outerRadius) / 2
-        
-        // Match CircleRingView.positionForIndex: first sector starts at the top and proceeds clockwise.
-        let angle = (.pi / 2) - angleSlice * CGFloat(index) - (angleSlice / 2)
-        
-        let x = centerX + iconRadius * cos(angle)
-        let y = centerY - iconRadius * sin(angle)
-        
-        return CGPoint(x: x, y: y)
-    }
-    
-    // 显示拖拽目标位置指示器
-    private func targetIndicatorView(for index: Int, in geometry: GeometryProxy) -> some View {
-        let position = positionForIndex(index, in: geometry)
-        let metrics = ringMetrics(in: geometry)
-        let iconSize = settings.circleRingIconSize * metrics.scale
-        
-        return Circle()
-            .stroke(Color.blue, lineWidth: 2)
-            .frame(width: iconSize + 16 * metrics.scale, height: iconSize + 16 * metrics.scale)
-            .position(position)
-            .opacity(0.7)
-            .scaleEffect(1.1)
     }
 
-    private func ringMetrics(in geometry: GeometryProxy) -> (scale: CGFloat, outerRadius: CGFloat, innerRadius: CGFloat, outerDiameter: CGFloat, innerDiameter: CGFloat) {
-        let availableDiameter = min(geometry.size.width, geometry.size.height) * 0.9
-        let scale = availableDiameter / settings.circleRingDiameter
-        let outerDiameter = settings.circleRingDiameter * scale
-        let innerDiameter = settings.circleRingInnerDiameter * scale
-        return (
-            scale: scale,
-            outerRadius: outerDiameter / 2,
-            innerRadius: innerDiameter / 2,
-            outerDiameter: outerDiameter,
-            innerDiameter: innerDiameter
-        )
+    private func nearest(to point: CGPoint, in points: [CGPoint], excluding index: Int, limit: CGFloat) -> Int? {
+        var closest: Int?
+        var best = limit * limit
+        for candidate in points.indices where candidate != index {
+            let x = points[candidate].x - point.x
+            let y = points[candidate].y - point.y
+            let distance = x * x + y * y
+            if distance < best {
+                best = distance
+                closest = candidate
+            }
+        }
+        return closest
+    }
+
+    private static func point(from center: CGPoint, angle: CGFloat, radius: CGFloat) -> CGPoint {
+        CGPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle))
     }
 }
 
-/**
- * 扇区形状预览
- * 专门用于设置页面的扇区可视化
- */
-struct SectorShapePreview: Shape {
-    let center: CGPoint
-    let radius: CGFloat
-    let innerRadius: CGFloat
-    let startAngle: CGFloat
-    let endAngle: CGFloat
-    let sectorIndex: Int
-    
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        
-        // 外弧起点
-        let startPointOuter = CGPoint(
-            x: center.x + radius * cos(startAngle),
-            y: center.y + radius * sin(startAngle)
-        )
-        
-        // 内弧起点
-        let startPointInner = CGPoint(
-            x: center.x + innerRadius * cos(startAngle),
-            y: center.y + innerRadius * sin(startAngle)
-        )
-        
-        // 外弧终点
-        let endPointOuter = CGPoint(
-            x: center.x + radius * cos(endAngle),
-            y: center.y + radius * sin(endAngle)
-        )
-        
-        // 内弧终点
-        let endPointInner = CGPoint(
-            x: center.x + innerRadius * cos(endAngle),
-            y: center.y + innerRadius * sin(endAngle)
-        )
-        
-        // 绘制路径
-        path.move(to: startPointOuter)
-        
-        // 外弧
-        path.addArc(
-            center: center,
-            radius: radius,
-            startAngle: Angle(radians: Double(startAngle)),
-            endAngle: Angle(radians: Double(endAngle)),
-            clockwise: false
-        )
-        
-        // 连接到内弧终点
-        path.addLine(to: endPointInner)
-        
-        // 内弧
-        path.addArc(
-            center: center,
-            radius: innerRadius,
-            startAngle: Angle(radians: Double(endAngle)),
-            endAngle: Angle(radians: Double(startAngle)),
-            clockwise: true
-        )
-        
-        // 闭合路径
-        path.closeSubpath()
-        
-        return path
-    }
-}
-
-struct CircleRingWebsiteBindingView: View {
-    @Environment(\.dismiss) private var dismiss
-    @StateObject private var websiteManager = WebsiteManager.shared
-
-    let sectorIndex: Int
-    let currentWebsite: Website?
-    let onClear: (() -> Void)?
-    let onSelect: (Website) -> Void
-
-    @State private var urlText: String = ""
-    @State private var showInvalidURLAlert = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("配置网站扇区")
-                .font(.headline)
-
-            Text("扇区 \(sectorIndex + 1)")
-                .foregroundColor(.secondary)
-
-            TextField("输入网站网址（如 https://example.com）", text: $urlText)
-                .textFieldStyle(.roundedBorder)
-
-            HStack {
-                Button("取消") {
-                    dismiss()
-                }
-                .buttonStyle(.bordered)
-
-                if currentWebsite != nil {
-                    Button("清除") {
-                        onClear?()
-                        dismiss()
-                    }
-                    .buttonStyle(.bordered)
-                    .foregroundColor(.red)
-                }
-
-                Spacer()
-
-                Button("保存") {
-                    saveWebsite()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding()
-        .frame(width: 420)
-        .onAppear {
-            urlText = currentWebsite?.url ?? ""
-        }
-        .alert("网址无效", isPresented: $showInvalidURLAlert) {
-            Button("确定", role: .cancel) {}
-        } message: {
-            Text("请输入有效的网址")
-        }
-    }
-
-    private func normalizeURL(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        if let url = URL(string: trimmed), url.host != nil {
-            return url.absoluteString
-        }
-
-        let withScheme = "https://\(trimmed)"
-        if let url = URL(string: withScheme), url.host != nil {
-            return url.absoluteString
-        }
-
-        return nil
-    }
-
-    private func saveWebsite() {
-        guard let normalized = normalizeURL(urlText) else {
-            showInvalidURLAlert = true
-            return
-        }
-
-        if let website = websiteManager.getWebsites().first(where: { $0.url == normalized }) {
-            onSelect(website)
-        } else {
-            let website = Website(url: normalized)
-            websiteManager.addWebsite(website)
-            onSelect(website)
-        }
-
-        dismiss()
-    }
-}
-
-/**
- * 圆环模式滑块行视图
- */
 struct CircleRingSliderRow: View {
     let title: String
     @Binding var value: CGFloat
@@ -1921,17 +730,57 @@ struct CircleRingSliderRow: View {
     }
 }
 
-// 预定义图片信息结构体
-struct PredefinedImage {
+private struct PredefinedImage: Identifiable {
+    let url: URL
     let name: String
-    let path: String
-    let image: NSImage?
-}
+    let thumbnail: NSImage
 
-// 图片扩展 - 方便从路径加载图片时使用缓存
-extension NSImage {
-    // 从路径加载图片，使用缓存
-    static func loadFromPath(_ path: String) -> NSImage? {
-        return ImageCache.shared.loadImageFromPath(path)
+    var id: String { url.lastPathComponent }
+
+    private static var supportDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Opti/circlepictures")
     }
-} 
+
+    func matches(_ path: String) -> Bool {
+        path == url.path || path == Self.supportDirectory.appendingPathComponent(id).path
+    }
+
+    func installedPath() -> String? {
+        let target = Self.supportDirectory.appendingPathComponent(id)
+        let files = FileManager.default
+        if files.fileExists(atPath: target.path) { return target.path }
+        do {
+            try files.createDirectory(at: Self.supportDirectory, withIntermediateDirectories: true)
+            try files.copyItem(at: url, to: target)
+            return target.path
+        } catch {
+            optiDebugLog("[CircleRingSettingsView] 无法保存预定义图片: \(error)")
+            return nil
+        }
+    }
+
+    static func load() -> [Self] {
+        let folders = [supportDirectory, Bundle.main.resourceURL].compactMap { $0 }
+        let urls = folders.flatMap { folder in
+            (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        }
+        var seen = Set<String>()
+        var result: [Self] = []
+        for url in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            guard ["png", "jpg", "gif"].contains(url.pathExtension.lowercased()),
+                  seen.insert(url.lastPathComponent).inserted,
+                  let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 120,
+                    kCGImageSourceCreateThumbnailWithTransform: true
+                  ] as CFDictionary) else { continue }
+            let stem = url.deletingPathExtension().lastPathComponent
+            let hashed = stem.count > 20 && stem.allSatisfy { $0.isHexDigit }
+            let kind = url.pathExtension.lowercased() == "gif" ? "动态GIF" : "图片"
+            let name = hashed ? "\(kind)_\(result.count + 1)" : stem
+            result.append(Self(url: url, name: name, thumbnail: NSImage(cgImage: image, size: .zero)))
+        }
+        return result
+    }
+}

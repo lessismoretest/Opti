@@ -16,7 +16,7 @@ struct AppSelectionView: View {
     private let onSelect: ((String, String) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @StateObject private var settings = AppSettings.shared
-    @StateObject private var hotKeyManager = HotKeyManager.shared
+    private let hotKeyManager = HotKeyManager.shared
     @State private var searchText = ""
     @State private var allApps: [AppCandidate] = []
     @State private var isLoading = false

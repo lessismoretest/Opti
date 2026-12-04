@@ -3,7 +3,7 @@ import SwiftUI
 struct ShortcutsView: View {
     @StateObject private var settings = AppSettings.shared
     
-    private let availableKeys = (1...9).map(String.init) + (65...90).map { String(UnicodeScalar($0)) }
+    private let availableKeys = HotKeyManager.keys
     
     var body: some View {
         VStack(spacing: 16) {
@@ -21,7 +21,7 @@ struct ShortcutsView: View {
 struct ShortcutRow: View {
     let key: String
     @StateObject private var settings = AppSettings.shared
-    @StateObject private var hotKeyManager = HotKeyManager.shared
+    private let hotKeyManager = HotKeyManager.shared
     @State private var isSelectingApp = false
     
     private var shortcut: AppShortcut? {

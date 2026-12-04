@@ -1,119 +1,44 @@
 import SwiftUI
 import AppKit
-import AVFoundation
 import AudioToolbox
 import IOKit
-import IOKit.hid
 
-// 添加震动反馈管理器
-class HapticFeedbackManager {
+final class HapticFeedbackManager {
     static let shared = HapticFeedbackManager()
-    
-    // 节流控制
-    private var lastFeedbackTime: TimeInterval = 0
-    private let throttleInterval: TimeInterval = 0.15 // 150毫秒节流间隔
-    
-    // 检查设备是否支持Force Touch触控板
-    var isHapticFeedbackSupported: Bool {
-        // 在macOS中没有直接的API检查是否支持Force Touch
-        // 我们可以尝试通过间接方式检测
-        // 注意：这只是最佳猜测，不是100%准确
-        if #available(macOS 10.11, *) {
-            // 检查是否为笔记本电脑
-            let isLaptop = self.checkIfLaptop()
-            // 在10.15之后的Mac笔记本大多数支持Force Touch
-            if #available(macOS 10.15, *), isLaptop {
-                return true
-            }
-            
-            // 尝试检查是否有触控板
-            let matchingDict = IOServiceMatching("AppleMultitouchDevice")
-            let iterator = IOServiceGetMatchingServices(kIOMainPortDefault, matchingDict, UnsafeMutablePointer<io_iterator_t>.allocate(capacity: 1))
-            if iterator != 0 {
-                return true
-            }
+    private var lastFeedbackTime: TimeInterval = -.infinity
+
+    // IOKit 只提供近似的硬件识别，实际反馈由 AppKit 负责。
+    private(set) lazy var isHapticFeedbackSupported: Bool = {
+        let device = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleMultitouchDevice"))
+        if device != 0 {
+            IOObjectRelease(device)
+            return true
         }
-        
-        return false
-    }
-    
-    // 检查当前设备是否为笔记本电脑
-    private func checkIfLaptop() -> Bool {
-        // 通过设备型号间接判断
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
-        if service != 0 {
-            // 获取设备型号
-            if let modelData = IORegistryEntryCreateCFProperty(service, "model" as CFString, kCFAllocatorDefault, 0) {
-                let modelName = (modelData.takeUnretainedValue() as? Data)?.withUnsafeBytes { bytes in
-                    bytes.baseAddress.map { String(cString: $0.assumingMemoryBound(to: CChar.self)) }
-                } ?? ""
-                
-                // 释放资源
-                IOObjectRelease(service)
-                
-                // MacBook系列通常包含"Book"字符串
-                return modelName.contains("Book")
-            }
-            IOObjectRelease(service)
-        }
-        return false
-    }
-    
-    private init() {}
-    
-    // 播放震动反馈
+        let platform = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+        guard platform != 0 else { return false }
+        defer { IOObjectRelease(platform) }
+        let model = IORegistryEntryCreateCFProperty(platform, "model" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Data
+        return model.map { String(decoding: $0, as: UTF8.self).contains("Book") } ?? false
+    }()
+
     func playHapticFeedback(strength: HapticFeedbackStrength? = nil) {
-        // 获取当前时间
-        let currentTime = ProcessInfo.processInfo.systemUptime
-        
-        // 应用节流策略
-        if currentTime - lastFeedbackTime < throttleInterval {
-            return
-        }
-        
-        // 更新上次反馈时间
-        lastFeedbackTime = currentTime
-        
-        // 获取实际使用的强度
-        let actualStrength = strength ?? AppSettings.shared.sectorHoverHapticStrength
-        
-        // 使用NSHapticFeedbackManager提供触觉反馈 (仅在支持Force Touch的设备上有效)
-        let hapticFeedbackPerformer = NSHapticFeedbackManager.defaultPerformer
-        
-        // 根据用户选择的强度设置反馈类型
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastFeedbackTime >= 0.15 else { return }
+        lastFeedbackTime = now
+
+        let feedback = strength ?? AppSettings.shared.sectorHoverHapticStrength
         let pattern: NSHapticFeedbackManager.FeedbackPattern
-        switch actualStrength {
-        case .light:
-            pattern = .alignment
-        case .medium:
-            pattern = .levelChange
-        case .strong:
-            pattern = .generic
+        let sound: SystemSoundID
+        switch feedback {
+        case .light: (pattern, sound) = (.alignment, 1104)
+        case .medium: (pattern, sound) = (.levelChange, 1057)
+        case .strong: (pattern, sound) = (.generic, 1107)
         }
-        
-        // 执行触觉反馈
-        hapticFeedbackPerformer.perform(pattern, performanceTime: .default)
-        
-        // 同时为不支持Force Touch的设备播放系统音效作为备选反馈
-        var systemSoundID: SystemSoundID
-        switch actualStrength {
-        case .light:
-            systemSoundID = 1104 // kSystemSoundID_Tink
-        case .medium:
-            systemSoundID = 1057 // kSystemSoundID_PopupClosed
-        case .strong:
-            systemSoundID = 1107 // kSystemSoundID_SonarSound
-        }
-        
-        // 播放系统音效
-        AudioServicesPlaySystemSound(systemSoundID)
+        NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .default)
+        if !isHapticFeedbackSupported { AudioServicesPlaySystemSound(sound) }
     }
 }
 
-/**
- * 圆环视图
- * 显示圆环形式的应用快捷图标
- */
 struct CircleRingView: View {
     // 为玻璃外沿、阴影和展开动画的回弹保留绘制空间。
     static let outerPadding: CGFloat = 32
@@ -165,11 +90,6 @@ struct CircleRingView: View {
         effectiveColorScheme == .dark ? Color.black.opacity(settings.circleRingOpacity) : Color.white.opacity(settings.circleRingOpacity)
     }
     
-    // 获取悬停背景颜色
-    private var hoverBackgroundColor: Color {
-        effectiveColorScheme == .dark ? Color.white.opacity(0.3) : Color.black.opacity(0.2)
-    }
-    
     // 获取扇区高亮颜色
     private var sectorHighlightColor: Color {
         // 如果用户选择了自定义颜色（非auto），直接使用该颜色
@@ -195,9 +115,6 @@ struct CircleRingView: View {
         effectiveColorScheme == .dark ? Color.black.opacity(0.6) : Color.white.opacity(0.7)
     }
     
-    // 记录当前鼠标在哪个扇区
-    private var currentSectorIndex: Int = -1
-
     private var activeSectorCount: Int {
         activeContentMode == .websites
             ? settings.circleRingWebsiteSectorCount
@@ -205,7 +122,7 @@ struct CircleRingView: View {
     }
 
     private var activeContentMode: CircleRingController.ContentMode {
-        circleController.isVisible ? circleController.activeSessionContentMode : circleController.contentMode
+        circleController.activeSessionContentMode
     }
     
     var body: some View {
@@ -246,7 +163,7 @@ struct CircleRingView: View {
                     ? settings.customWebsiteCircleImageOpacity
                     : settings.customCircleImageOpacity
 
-                if activeShowCustomImage && !activeCustomImagePath.isEmpty {
+                if circleController.isVisible && activeShowCustomImage && !activeCustomImagePath.isEmpty {
                     CustomCircleImage(imagePath: activeCustomImagePath,
                                     diameter: settings.circleRingInnerDiameter,
                                     scale: activeCustomImageScale,
@@ -405,70 +322,17 @@ struct CircleRingView: View {
             return
         }
 
-        let configuredApps = settings.circleRingApps
-        optiDebugLog("[CircleRingView] 开始加载用户配置的应用，共 \(configuredApps.count) 个")
-
-        let unavailableIcon = NSImage(
-            systemSymbolName: "exclamationmark.app.fill",
-            accessibilityDescription: "应用已失效"
-        ) ?? NSImage()
-        let unconfiguredIcon = NSImage(
-            systemSymbolName: "plus.app",
-            accessibilityDescription: "未配置应用"
-        ) ?? NSImage()
-        let cache = ApplicationInfoCache.shared
-        cache.retain(bundleIDs: configuredApps)
-        var resolvedApps: [String: AppInfo] = [:]
-        let slots = CircleRingAppSlot.resolve(
-            configuredBundleIdentifiers: configuredApps,
-            sectorCount: settings.circleRingSectorCount,
-            applicationURL: { bundleId in
-                let info = cache.info(for: bundleId)
-                resolvedApps[bundleId] = info
-                return info?.url
-            }
-        )
-
-        apps = slots.map { slot in
-            switch slot.state {
-            case .available:
-                return resolvedApps[slot.bundleId]!
-            case .unavailable:
-                optiDebugLog("[CircleRingView] ⚠️ 扇区 \(slot.index) 的应用已失效: \(slot.bundleId)")
-                return AppInfo(
-                    bundleId: slot.bundleId,
-                    name: "应用已失效",
-                    icon: unavailableIcon,
-                    url: nil
-                )
-            case .unconfigured:
-                optiDebugLog("[CircleRingView] 扇区 \(slot.index) 未配置应用")
-                return AppInfo(
-                    bundleId: "empty.\(slot.index)",
-                    name: "未配置",
-                    icon: unconfiguredIcon,
-                    url: nil
-                )
-            }
-        }
-        
-        optiDebugLog("[CircleRingView] 最终加载了 \(apps.count) 个应用")
+        apps = AppInfo.ringApps(bundleIDs: settings.circleRingApps, count: settings.circleRingSectorCount)
+        websiteSlots = []
     }
 
     private func loadWebsites() {
         websiteSlots = CircleRingWebsiteSlot.resolve(
             configuredIDs: settings.circleRingWebsites,
             sectorCount: settings.circleRingWebsiteSectorCount,
-            websites: websiteManager.websites
+            index: websiteManager.index
         )
-        let fallbackIcon = NSImage(systemSymbolName: "globe", accessibilityDescription: "Website") ?? NSImage()
-        apps = websiteSlots.map { slot in
-            guard let website = slot.website else {
-                return AppInfo(bundleId: "empty.website.\(slot.index)", name: "未配置", icon: fallbackIcon, url: nil)
-            }
-            return AppInfo(bundleId: "website.\(website.id.uuidString)", name: website.displayName,
-                           icon: fallbackIcon, url: slot.url)
-        }
+        apps = websiteSlots.map { $0.displayInfo() }
         webIconManager.preloadIcons(for: websiteSlots.compactMap(\.website))
     }
 
@@ -511,8 +375,8 @@ struct CircleRingView: View {
                 .frame(width: displayIconSize, height: displayIconSize)
                 .cornerRadius(settings.circleRingIconCornerRadius)
                 .shadow(color: .black.opacity(0.3), radius: isHovered ? 4 : 2, x: 0, y: 2)
-                .scaleEffect(settings.useIconAppearAnimation && settings.useCircleRingAnimation ? 
-                            (index < iconScales.count ? (showIcons[index] ? 1.0 : iconScales[index]) : 1.0) : 
+                .scaleEffect(settings.iconAppearAnimationType != .none && settings.useCircleRingAnimation ?
+                            (index < min(iconScales.count, showIcons.count) ? (showIcons[index] ? 1.0 : iconScales[index]) : 1.0) :
                             (isHovered ? 1.1 : 1.0))
                 .animation(.spring(response: 0.2), value: isHovered)
             
@@ -532,317 +396,88 @@ struct CircleRingView: View {
         .position(x: position.x + circleRadius, y: position.y + circleRadius)
     }
     
-    // 计算扇区交互区域
-    private func calculateSectorArea(for index: Int, totalCount: Int) -> some Shape {
-        return sectorHighlightShape(for: index)
-    }
-    
-    // 创建扇区高亮形状
     private func sectorHighlightShape(for index: Int) -> some Shape {
-        let totalCount = min(activeSectorCount, apps.count)
-        let angleSlice = 2 * .pi / CGFloat(totalCount)
-        
-        // 与 CircleRingSelection 保持一致：正上方为零，顺时针递增。
-        
-        // 将扇区索引转换回角度范围
-        // 计算扇区起始角度（扇区逆时针边缘）
-        let sectorStartNormalizedAngle = angleSlice * CGFloat(index)
-        // 计算扇区结束角度（扇区顺时针边缘）
-        let sectorEndNormalizedAngle = angleSlice * CGFloat(index + 1)
-        
-        // 从规范化角度转换回原始atan2角度（减去π/2）
-        let startAngle = sectorStartNormalizedAngle - (.pi / 2)
-        let endAngle = sectorEndNormalizedAngle - (.pi / 2)
-        
-        optiDebugLog("[CircleRingView] 扇区高亮: 索引=\(index), 总数=\(totalCount), " +
-              "扇区角度=\(angleSlice * 180 / .pi)°, " +
-              "规范化起始角度=\(sectorStartNormalizedAngle * 180 / .pi)°, " +
-              "规范化结束角度=\(sectorEndNormalizedAngle * 180 / .pi)°, " +
-              "绘制起始角度=\(startAngle * 180 / .pi)°, " +
-              "绘制结束角度=\(endAngle * 180 / .pi)°")
-        
-        return SectorShape(
-            center: CGPoint(x: circleRadius, y: circleRadius),
-            radius: circleRadius,
-            innerRadius: settings.circleRingInnerDiameter / 2,  // 修改为与内圆完全相同的直径
-            startAngle: startAngle,
-            endAngle: endAngle,
-            sectorIndex: index
-        )
+        let slice = 2 * CGFloat.pi / CGFloat(min(activeSectorCount, apps.count))
+        let start = slice * CGFloat(index) - .pi / 2
+        return SectorShape(center: CGPoint(x: circleRadius, y: circleRadius), radius: circleRadius,
+                           innerRadius: settings.circleRingInnerDiameter / 2,
+                           startAngle: start, endAngle: start + slice)
     }
-    
-
 }
 
-// 扇区高亮形状，与鼠标检测完全匹配
 struct SectorShape: Shape {
     let center: CGPoint
     let radius: CGFloat
     let innerRadius: CGFloat
     let startAngle: CGFloat  // 原始角度（atan2计算得到的角度）
     let endAngle: CGFloat    // 原始角度（atan2计算得到的角度）
-    let sectorIndex: Int
-    let cornerRadius: CGFloat = 3
+    var cornerRadius: CGFloat = 3
     
     func path(in rect: CGRect) -> Path {
+        guard radius > innerRadius, innerRadius >= 0 else { return Path() }
+        let inset = min(cornerRadius / (radius * 1.5), (endAngle - startAngle) / 3)
+        let start = Angle(radians: startAngle + inset)
+        let end = Angle(radians: endAngle - inset)
+        func point(radius: CGFloat, angle: Double) -> CGPoint {
+            CGPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle))
+        }
+        func control(radius: CGFloat, angle: Double, turn: Double) -> CGPoint {
+            let base = point(radius: radius, angle: angle)
+            return CGPoint(x: base.x + cornerRadius * cos(angle + turn), y: base.y + cornerRadius * sin(angle + turn))
+        }
         var path = Path()
-        
-        // 为圆角稍微调整角度
-        let cornerAdjustment = cornerRadius / (radius * 1.5)
-        
-        // 直接用于SwiftUI的角度，SwiftUI中0度在右侧，顺时针为正
-        let swiftUIStartAngle = startAngle + cornerAdjustment
-        let swiftUIEndAngle = endAngle - cornerAdjustment
-        
-        // 外弧起点
-        let startPointOuter = CGPoint(
-            x: center.x + radius * cos(swiftUIStartAngle),
-            y: center.y + radius * sin(swiftUIStartAngle)
-        )
-        
-        // 内弧起点
-        let startPointInner = CGPoint(
-            x: center.x + innerRadius * cos(swiftUIStartAngle),
-            y: center.y + innerRadius * sin(swiftUIStartAngle)
-        )
-        
-        // 外弧终点
-        let endPointOuter = CGPoint(
-            x: center.x + radius * cos(swiftUIEndAngle),
-            y: center.y + radius * sin(swiftUIEndAngle)
-        )
-        
-        // 内弧终点
-        let endPointInner = CGPoint(
-            x: center.x + innerRadius * cos(swiftUIEndAngle),
-            y: center.y + innerRadius * sin(swiftUIEndAngle)
-        )
-        
-        // 绘制路径
-        path.move(to: startPointOuter)
-        
-        // 外弧 - SwiftUI中clockwise参数为false表示顺时针，因为SwiftUI的坐标系中Y轴向下
-        path.addArc(
-            center: center,
-            radius: radius,
-            startAngle: Angle(radians: Double(swiftUIStartAngle)),
-            endAngle: Angle(radians: Double(swiftUIEndAngle)),
-            clockwise: false // 顺时针
-        )
-        
-        // 外弧终点到内弧终点的圆角过渡
-        path.addQuadCurve(
-            to: endPointInner,
-            control: CGPoint(
-                x: endPointOuter.x + cornerRadius * cos(swiftUIEndAngle + .pi/2),
-                y: endPointOuter.y + cornerRadius * sin(swiftUIEndAngle + .pi/2)
-            )
-        )
-        
-        // 内弧 - 逆时针绘制
-        path.addArc(
-            center: center,
-            radius: innerRadius,
-            startAngle: Angle(radians: Double(swiftUIEndAngle)),
-            endAngle: Angle(radians: Double(swiftUIStartAngle)),
-            clockwise: true // 逆时针
-        )
-        
-        // 内弧起点到外弧起点的圆角过渡
-        path.addQuadCurve(
-            to: startPointOuter,
-            control: CGPoint(
-                x: startPointInner.x + cornerRadius * cos(swiftUIStartAngle - .pi/2),
-                y: startPointInner.y + cornerRadius * sin(swiftUIStartAngle - .pi/2)
-            )
-        )
-        
+        path.addArc(center: center, radius: radius, startAngle: start, endAngle: end, clockwise: false)
+        path.addQuadCurve(to: point(radius: innerRadius, angle: end.radians),
+                          control: control(radius: radius, angle: end.radians, turn: .pi / 2))
+        path.addArc(center: center, radius: innerRadius, startAngle: end, endAngle: start, clockwise: true)
+        path.addQuadCurve(to: point(radius: radius, angle: start.radians),
+                          control: control(radius: innerRadius, angle: start.radians, turn: -.pi / 2))
+        path.closeSubpath()
         return path
     }
 }
 
-// 音效播放器单例
-class SoundPlayer {
+final class SoundPlayer {
     static let shared = SoundPlayer()
-    
-    // 音效播放器 - 分别为扇区悬停音效和启动音效创建缓存
-    private var hoverSounds: [SectorHoverSoundType: NSSound] = [:]
-    private var startupSounds: [CircleRingStartupSoundType: NSSound] = [:]
-    
-    // 节流控制
-    private var lastPlayTime: TimeInterval = 0
-    private let throttleInterval: TimeInterval = 0.15 // 150毫秒的节流间隔
-    
-    private init() {
-        // 初始化所有音效
-        prepareAllSounds()
-    }
-    
-    private func prepareAllSounds() {
-        // 预加载扇区悬停音效
-        let hoverSoundTypes: [SectorHoverSoundType] = [
-            .ping, .tink, .submarine, .bottle, .frog, .pop,
-            .basso, .funk, .glass, .morse, .purr, .sosumi,
-            .click
-        ]
-        
-        for soundType in hoverSoundTypes {
-            // 尝试使用NSSound
-            if let sound = NSSound(named: getSystemSoundName(for: soundType)) {
-                sound.volume = 0.7
-                // 预加载并停止音效，减少首次播放延迟
-                sound.play()
-                sound.pause()
-                
-                hoverSounds[soundType] = sound
-                optiDebugLog("[SoundPlayer] 成功加载扇区悬停音效 \(soundType.rawValue)")
-            } else {
-                // 无法加载指定音效时，尝试使用Tink作为备用
-                if let tinkSound = NSSound(named: "Tink") {
-                    hoverSounds[soundType] = tinkSound
-                    optiDebugLog("[SoundPlayer] 无法加载扇区悬停音效 \(soundType.rawValue)，使用Tink替代")
-                }
-            }
-        }
-        
-        // 预加载启动音效
-        let startupSoundTypes: [CircleRingStartupSoundType] = [
-            .hero, .magic, .sparkle, .chime, .bell,
-            .crystal, .cosmic, .fairy, .mystic
-        ]
-        
-        for soundType in startupSoundTypes {
-            // 尝试使用NSSound
-            if let sound = NSSound(named: getStartupSoundName(for: soundType)) {
-                sound.volume = 0.7
-                // 预加载并停止音效，减少首次播放延迟
-                sound.play()
-                sound.pause()
-                
-                startupSounds[soundType] = sound
-                optiDebugLog("[SoundPlayer] 成功加载启动音效 \(soundType.rawValue)")
-            } else {
-                // 无法加载指定音效时，尝试使用Hero作为备用
-                if let heroSound = NSSound(named: "Hero") {
-                    startupSounds[soundType] = heroSound
-                    optiDebugLog("[SoundPlayer] 无法加载启动音效 \(soundType.rawValue)，使用Hero替代")
-                }
-            }
-        }
-        
-        // 测试所有声音是否已加载
-        optiDebugLog("[SoundPlayer] 已加载 \(hoverSounds.count) 个扇区悬停音效和 \(startupSounds.count) 个启动音效")
-    }
-    
-    // 将音效类型转换为系统声音文件名
-    private func getSystemSoundName(for soundType: SectorHoverSoundType) -> String {
-        switch soundType {
-        case .ping: return "Ping"
-        case .tink: return "Tink"
-        case .submarine: return "Submarine"
-        case .bottle: return "Bottle"
-        case .frog: return "Frog"
-        case .pop: return "Pop"
-        case .basso: return "Basso"
-        case .funk: return "Funk"
-        case .glass: return "Glass"
-        case .morse: return "Morse"
-        case .purr: return "Purr"
-        case .sosumi: return "Sosumi"
-        case .click: return "Tink" // 使用Tink作为替代
-        }
-    }
-    
-    // 获取启动音效的系统声音名称
-    private func getStartupSoundName(for soundType: CircleRingStartupSoundType) -> String {
-        switch soundType {
-        case .none: return ""
-        case .hero: return "Hero"
-        case .magic: return "Glass"  // 使用玻璃音效模拟魔法声音
-        case .sparkle: return "Pop"  // 使用流行音效模拟闪耀声音
-        case .chime: return "Tink"   // 使用Tink音效模拟风铃声
-        case .bell: return "Bottle"  // 使用瓶子音效模拟钟声
-        case .crystal: return "Ping"  // 使用Ping音效模拟水晶声音
-        case .cosmic: return "Submarine"  // 使用潜水艇音效模拟宇宙声音
-        case .fairy: return "Purr"   // 使用猫咪音效模拟精灵声音
-        case .mystic: return "Morse"  // 使用摩尔斯音效模拟神秘声音
-        }
-    }
-    
+
+    private var sounds: [String: NSSound] = [:]
+    private var lastHoverTime: TimeInterval = -.infinity
+
     func playStartupSound() {
-        // 获取当前设置的启动音效类型
-        let soundType = AppSettings.shared.circleRingStartupSoundType
-        
-        // 如果设置为无音效，直接返回
-        if soundType == .none {
-            return
+        let name: String
+        switch AppSettings.shared.circleRingStartupSoundType {
+        case .none: return
+        case .hero: name = "Hero"
+        case .magic: name = "Glass"
+        case .sparkle: name = "Pop"
+        case .chime: name = "Tink"
+        case .bell: name = "Bottle"
+        case .crystal: name = "Ping"
+        case .cosmic: name = "Submarine"
+        case .fairy: name = "Purr"
+        case .mystic: name = "Morse"
         }
-        
-        // 从缓存中获取音效
-        if let sound = startupSounds[soundType] {
-            // 确保不重复播放，先停止当前播放
-            if sound.isPlaying {
-                sound.stop()
-            }
-            sound.currentTime = 0
-            sound.play()
-        } else {
-            // 如果找不到当前类型的音效，使用默认音效
-            if let defaultSound = startupSounds[.hero] {
-                defaultSound.stop()
-                defaultSound.currentTime = 0
-                defaultSound.play()
-            }
-        }
+        play(name, fallback: "Hero")
     }
-    
+
     func playRadarSound() {
-        // 应用节流机制：检查是否已经超过了节流间隔
-        let currentTime = ProcessInfo.processInfo.systemUptime
-        if currentTime - lastPlayTime < throttleInterval {
-            // 如果间隔太短，忽略此次播放请求
-            return
-        }
-        
-        // 更新上次播放时间
-        lastPlayTime = currentTime
-        
-        // 获取当前设置的音效类型
-        let soundType = AppSettings.shared.sectorHoverSoundType
-        
-        // 从缓存中获取音效
-        if let sound = hoverSounds[soundType] {
-            // 确保不重复播放，先停止当前播放
-            if sound.isPlaying {
-                sound.stop()
-            }
-            sound.currentTime = 0
-            sound.play()
-        } else {
-            // 如果找不到当前类型的音效，使用默认音效
-            if let defaultSound = hoverSounds[.tink] {
-                defaultSound.stop()
-                defaultSound.currentTime = 0
-                defaultSound.play()
-            }
-        }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastHoverTime >= 0.15 else { return }
+        lastHoverTime = now
+        let type = AppSettings.shared.sectorHoverSoundType
+        play(type == .click ? "Tink" : type.rawValue.capitalized, fallback: "Tink")
     }
-    
-    deinit {
-        // 停止并释放所有NSSound
-        for (_, sound) in hoverSounds {
-            sound.stop()
-        }
-        hoverSounds.removeAll()
-        
-        for (_, sound) in startupSounds {
-            sound.stop()
-        }
-        startupSounds.removeAll()
+
+    private func play(_ name: String, fallback: String) {
+        guard let sound = sounds[name] ?? NSSound(named: name) ?? NSSound(named: fallback) else { return }
+        sounds[name] = sound
+        if sound.isPlaying { sound.stop() }
+        sound.volume = 0.7
+        sound.currentTime = 0
+        sound.play()
     }
 }
 
-// 添加一个环形Shape，用于只绘制圆环部分
 struct RingShape: Shape {
     var innerRadius: CGFloat
     var outerRadius: CGFloat
@@ -874,102 +509,80 @@ struct RingShape: Shape {
     }
 }
 
-// 添加自定义图片视图组件
-struct CustomCircleImage: View {
+private struct CustomCircleImage: View {
     let imagePath: String
     let diameter: CGFloat
     let scale: CGFloat
     let opacity: CGFloat
-    
     @State private var image: NSImage?
-    @State private var isGif: Bool = false
-    
+
+    private static let images: NSCache<NSURL, NSImage> = {
+        let cache = NSCache<NSURL, NSImage>()
+        cache.countLimit = 6
+        return cache
+    }()
+
+    private var url: URL {
+        if let url = URL(string: imagePath), url.scheme != nil { return url }
+        return URL(fileURLWithPath: imagePath)
+    }
+
     var body: some View {
         Group {
-            if let nsImage = image {
-                if isGif {
-                    // 使用动态GIF组件
-                    AnimatedGIFView(image: nsImage)
-                        .frame(width: diameter * scale, height: diameter * scale)
-                        .clipShape(Circle())
-                        .opacity(opacity)
+            if let image {
+                if url.pathExtension.lowercased() == "gif" {
+                    AnimatedGIFView(image: image)
                 } else {
-                    // 普通图片
-                    Image(nsImage: nsImage)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: diameter * scale, height: diameter * scale)
-                        .clipShape(Circle()) // 添加圆形遮罩确保图片不超出内圆
-                        .opacity(opacity)
+                    Image(nsImage: image).resizable().scaledToFit()
                 }
             } else {
-                // 图片加载失败时的占位内容
-                Circle()
-                    .stroke(Color.gray.opacity(0.3), lineWidth: 1)
-                    .frame(width: diameter * scale, height: diameter * scale)
+                Circle().stroke(.gray.opacity(0.3), lineWidth: 1)
             }
         }
-        .onAppear {
-            loadImage()
-        }
-        .onChange(of: imagePath) { _ in
-            loadImage()
-        }
+        .frame(width: diameter * scale, height: diameter * scale)
+        .clipShape(Circle())
+        .opacity(opacity)
+        .task(id: url) { await load() }
     }
-    
-    private func loadImage() {
-        // 重置图片状态
-        image = nil
-        isGif = false
-        
-        // 从路径加载图片
-        if let url = URL(string: imagePath) {
-            if url.scheme == "file" || url.scheme == nil {
-                // 从本地文件加载
-                let localPath = url.scheme == nil ? imagePath : url.path
-                if let loadedImage = NSImage(contentsOfFile: localPath) {
-                    image = loadedImage
-                    // 检查是否是GIF
-                    isGif = localPath.lowercased().hasSuffix(".gif")
-                    optiDebugLog("[CustomCircleImage] 成功从本地文件加载图片: \(localPath), 是GIF: \(isGif)")
-                } else {
-                    optiDebugLog("[CustomCircleImage] 无法从本地文件加载图片: \(localPath)")
-                }
-            } else {
-                // 从网络URL加载
-                DispatchQueue.global().async {
-                    if let imageData = try? Data(contentsOf: url),
-                       let loadedImage = NSImage(data: imageData) {
-                        DispatchQueue.main.async {
-                            self.image = loadedImage
-                            // 检查是否是GIF
-                            self.isGif = url.absoluteString.lowercased().hasSuffix(".gif")
-                            optiDebugLog("[CustomCircleImage] 成功从URL加载图片: \(url), 是GIF: \(self.isGif)")
-                        }
-                    } else {
-                        optiDebugLog("[CustomCircleImage] 无法从URL加载图片: \(url)")
-                    }
-                }
-            }
+
+    private func load() async {
+        let url = url
+        image = Self.images.object(forKey: url as NSURL)
+        guard image == nil else { return }
+        let loaded: NSImage?
+        if url.isFileURL {
+            let data = await Task.detached(priority: .userInitiated) {
+                try? Data(contentsOf: url, options: .mappedIfSafe)
+            }.value
+            loaded = data.flatMap(NSImage.init(data:))
+        } else if let scheme = url.scheme, ["http", "https"].contains(scheme.lowercased()),
+                  let data = try? await URLSession.shared.boundedImageData(from: url, limit: 32 * 1_048_576) {
+            loaded = NSImage(data: data)
         } else {
-            optiDebugLog("[CustomCircleImage] 无效的图片路径: \(imagePath)")
+            loaded = nil
         }
+
+        guard !Task.isCancelled, let loaded else { return }
+        Self.images.setObject(loaded, forKey: url as NSURL)
+        image = loaded
     }
 }
 
-// 添加专门的动态GIF显示组件
-struct AnimatedGIFView: NSViewRepresentable {
+private struct AnimatedGIFView: NSViewRepresentable {
     let image: NSImage
-    
+
     func makeNSView(context: Context) -> NSImageView {
-        let imageView = NSImageView()
-        imageView.image = image
-        imageView.imageScaling = .scaleProportionallyUpOrDown
-        imageView.animates = true // 关键设置：启用动画
-        return imageView
+        let view = NSImageView()
+        view.imageScaling = .scaleProportionallyUpOrDown
+        view.animates = true
+        return view
     }
-    
-    func updateNSView(_ nsView: NSImageView, context: Context) {
-        nsView.image = image
+
+    func updateNSView(_ view: NSImageView, context: Context) {
+        if view.image !== image { view.image = image }
     }
-} 
+
+    static func dismantleNSView(_ view: NSImageView, coordinator: ()) {
+        view.animates = false
+    }
+}

@@ -1,5 +1,6 @@
-import SwiftUI
 import AppKit
+import ImageIO
+import SwiftUI
 
 @MainActor
 class WebIconManager: ObservableObject {
@@ -110,19 +111,36 @@ class WebIconManager: ObservableObject {
     }
 
     private func fetchIcon(for website: Website) async -> NSImage? {
-        guard let url = URL(string: website.url), let host = url.host,
-              let faviconURL = URL(string: "\(url.scheme ?? "https")://\(host)\(url.port.map { ":\($0)" } ?? "")/favicon.ico"),
-              let fallbackURL = URL(string: "https://www.google.com/s2/favicons?domain=\(host)&sz=64") else {
-            return nil
+        guard let url = website.address, var origin = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let host = origin.host, let scheme = origin.scheme?.lowercased(), ["https", "http"].contains(scheme) else { return nil }
+        origin.user = nil
+        origin.password = nil
+        origin.path = "/favicon.ico"
+        origin.query = nil
+        origin.fragment = nil
+        var candidates = [origin.url].compactMap { $0 }
+        let domain = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let isIPv4 = domain.split(separator: ".").allSatisfy { UInt8($0) != nil }
+        let localSuffixes = [".local", ".localhost", ".internal", ".home.arpa"]
+        if domain.contains("."), !isIPv4, !domain.contains(":"), !localSuffixes.contains(where: domain.hasSuffix) {
+            var fallback = URLComponents()
+            fallback.scheme = "https"
+            fallback.host = "www.google.com"
+            fallback.path = "/s2/favicons"
+            fallback.queryItems = [URLQueryItem(name: "domain", value: host), URLQueryItem(name: "sz", value: "64")]
+            if let url = fallback.url { candidates.append(url) }
         }
-        for candidate in [faviconURL, fallbackURL] {
+        for candidate in candidates {
             guard !Task.isCancelled else { return nil }
             do {
-                let (data, response) = try await session.data(for: URLRequest(url: candidate, timeoutInterval: 5))
-                guard !Task.isCancelled else { return nil }
-                if let response = response as? HTTPURLResponse,
-                   (200..<300).contains(response.statusCode), let image = NSImage(data: data) {
-                    return image
+                if let data = try await session.boundedImageData(from: candidate, limit: 1_048_576),
+                   !Task.isCancelled, let source = CGImageSourceCreateWithData(data as CFData, nil),
+                   let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                       kCGImageSourceCreateThumbnailFromImageAlways: true,
+                       kCGImageSourceThumbnailMaxPixelSize: 128,
+                       kCGImageSourceCreateThumbnailWithTransform: true
+                   ] as CFDictionary) {
+                    return NSImage(cgImage: image, size: .zero)
                 }
             } catch {
                 if Task.isCancelled { return nil }
@@ -192,5 +210,21 @@ class WebIconManager: ObservableObject {
             hash &*= 0x100000001b3
         }
         return "\(website.id.uuidString)-\(String(format: "%016llx", hash))"
+    }
+}
+
+extension URLSession {
+    func boundedImageData(from url: URL, limit: Int) async throws -> Data? {
+        let (bytes, response) = try await bytes(for: URLRequest(url: url, timeoutInterval: 5))
+        defer { bytes.task.cancel() }
+        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+              response.expectedContentLength <= Int64(limit) else { return nil }
+
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { return nil }
+            data.append(byte)
+        }
+        return data
     }
 }
